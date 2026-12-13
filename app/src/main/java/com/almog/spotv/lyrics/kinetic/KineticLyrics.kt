@@ -360,7 +360,12 @@ private fun ShowtimeInterlude(
         Text("INTERLUDE", fontWeight = FontWeight.SemiBold,
             letterSpacing = 3.sp, fontSize = (baseSp * 0.40f).sp, color = Color.White.copy(alpha = 0.64f))
         Text(
-            seconds?.let { if (it == 0L) "Incoming" else "Next line in ${it}s" } ?: "Between the lines",
+            when (val left = seconds) {
+                null -> "Between the lines"
+                0L -> "Incoming"
+                in 1L..15L -> "Next line in ${left}s"
+                else -> "Let the music breathe"
+            },
             fontSize = (baseSp * 1.28f).sp, color = Color.White, fontWeight = FontWeight.Light,
             modifier = Modifier.padding(top = 10.dp, bottom = 19.dp),
         )

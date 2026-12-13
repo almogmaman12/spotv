@@ -42,7 +42,8 @@ data class LyricsUiState(
     val anchor: PlaybackAnchor = PlaybackAnchor(),
     val isAnimationEnabled: Boolean = true,
     val isLoading: Boolean = false,
-    val isUserScrolling: Boolean = false
+    val isUserScrolling: Boolean = false,
+    val requestTrackId: String = "",
 )
 
 /**
@@ -240,7 +241,7 @@ class LyricsViewModel(
             return
         }
 
-        _uiState.value = _uiState.value.copy(track = null, activeLineIndex = -1, isLoading = true)
+        _uiState.value = _uiState.value.copy(track = null, activeLineIndex = -1, isLoading = true, requestTrackId = trackId)
         currentFetchJob = viewModelScope.launch {
             try {
                 DebugLog.d(TAG, "Fetching lyrics for '$title' by '$artist'")
@@ -318,6 +319,7 @@ class LyricsViewModel(
         currentFetchJob?.cancel()
         _uiState.value = _uiState.value.copy(
             track = null,
+            requestTrackId = "",
             activeLineIndex = -1,
             isLoading = false
         )

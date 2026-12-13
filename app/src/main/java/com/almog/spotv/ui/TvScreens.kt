@@ -45,7 +45,6 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
@@ -111,11 +110,13 @@ private fun TvRootContent(tv: TvViewModel, lyricsVm: LyricsViewModel) {
     val settingsVersion by tv.settingsVersion.collectAsStateWithLifecycle()
 
     // Keep the last cover until the next one has loaded, so the backdrop never flashes black.
-    var cover by remember { mutableStateOf<Cover?>(null) }
+    var coverSnapshot by remember { mutableStateOf<Pair<String, Cover>?>(null) }
     val coverUrl = playing?.coverUrl
     LaunchedEffect(coverUrl) {
-        if (coverUrl != null) CoverLoader.load(coverUrl)?.let { cover = it }
+        if (coverUrl != null) CoverLoader.load(coverUrl)?.let { coverSnapshot = coverUrl to it }
     }
+    val cover = coverSnapshot?.second
+    val exactCover = coverSnapshot?.takeIf { it.first == coverUrl }?.second
 
     // Back closes the settings first.
     BackHandler(enabled = settingsOpen && loggedIn) { tv.closeSettings() }
@@ -177,6 +178,7 @@ private fun TvRootContent(tv: TvViewModel, lyricsVm: LyricsViewModel) {
                 np = current,
                 upNext = queue.firstOrNull()?.let { if (it.artist.isBlank()) it.title else "${it.title} — ${it.artist}" },
                 cover = cover,
+                exactCover = exactCover,
                 lyricsVm = lyricsVm,
                 player = tv.player,
                 settingsOpen = settingsOpen,
@@ -244,20 +246,23 @@ private fun NowPlayingScreen(
     np: NowPlaying,
     upNext: String?,
     cover: Cover?,
+    exactCover: Cover?,
     lyricsVm: LyricsViewModel,
     player: PlayerRepository,
     settingsOpen: Boolean,
     settingsVersion: Int,
     onOpenSettings: () -> Unit,
 ) {
-    val accent by androidx.compose.animation.animateColorAsState(
-        cover?.accent ?: SpotifyGreen, animationSpec = tween(1500), label = "accent",
-    )
     val context = androidx.compose.ui.platform.LocalContext.current
     val tvPrefs = remember(settingsVersion) { TvPrefs.prefs(context) }
     val kinetic = remember(settingsVersion) { tvPrefs.getString(TvPrefs.LYRICS_STYLE, "classic") == "kinetic" }
     val viewingMode = remember(settingsVersion) { ViewingMode.fromId(tvPrefs.getString(TvPrefs.VIEWING_MODE, null)) }
     val reducedMotion = remember(settingsVersion) { tvPrefs.getBoolean(TvPrefs.REDUCED_MOTION, false) }
+    val accent by androidx.compose.animation.animateColorAsState(
+        if (viewingMode == ViewingMode.CINEMATIC) exactCover?.accent ?: Color(0xFFA08BE5)
+        else cover?.accent ?: SpotifyGreen,
+        animationSpec = tween(if (reducedMotion) 0 else 1500), label = "accent",
+    )
     val livingBg = !reducedMotion && tvPrefs.getBoolean(TvPrefs.LIVING_BG, true)
     val introOn = !reducedMotion && tvPrefs.getBoolean(TvPrefs.INTRO, true)
 
@@ -327,40 +332,65 @@ private fun NowPlayingScreen(
         fun d(v: Float): Dp = (v * s).dp
         fun t(v: Float): TextUnit = (v * s).sp
 
+        val stageLights = if (viewingMode == ViewingMode.CINEMATIC) {
+            rememberStageLight(lyricsVm, position, reducedMotion)
+        } else null
         when (viewingMode) {
-            ViewingMode.CINEMATIC -> StageLights(
-                accent, lyricsVm, position, reducedMotion, Modifier.fillMaxSize(),
-            )
+            ViewingMode.CINEMATIC -> StageLights(accent, requireNotNull(stageLights), Modifier.fillMaxSize())
             ViewingMode.MINIMAL -> Box(Modifier.fillMaxSize().background(Color(0xFF101017)))
             else -> Backdrop(cover, reducedMotion)
         }
-        if (viewingMode == ViewingMode.CINEMATIC || !viewingMode.showsLyrics) {
-            NowPlayingGallery(
-                modifier = Modifier.align(Alignment.Center).fillMaxWidth(0.84f).padding(bottom = d(50f)),
-                np = np, cover = cover, accent = accent, scale = s,
-                cinematic = viewingMode == ViewingMode.CINEMATIC,
-                artworkSize = minOf(d(252f), maxWidth * 0.32f), reducedMotion = reducedMotion,
-                lyrics = if (viewingMode == ViewingMode.CINEMATIC) {
-                    {
-                        key(settingsVersion) {
-                            if (kinetic) {
-                                val state by lyricsVm.uiState.collectAsStateWithLifecycle()
-                                val clock = rememberLyricsClock(lyricsVm)
-                                val beat = remember(state.track) { state.track?.let { Beats.fromLyrics(it) } ?: FlatBeatClock() }
-                                KineticLyrics(
-                                    viewModel = lyricsVm, beat = beat, positionMs = clock, accent = accent,
-                                    baseSp = 35f * s * tvPrefs.getInt(Constants.PREF_KEY_LYRICS_SIZE_PERCENT, 100) / 100f,
-                                    modifier = Modifier.fillMaxSize(), reducedMotion = reducedMotion, embedded = true,
-                                    showPreview = !controlsShown,
-                                )
-                            } else {
-                                LyricsView(viewModel = lyricsVm, modifier = Modifier.fillMaxSize())
-                            }
-                        }
-                        NoLyricsHint(lyricsVm, np.isPodcast, t(22f))
+        if (viewingMode == ViewingMode.CINEMATIC) {
+            key(np.coverUrl) {
+                CinemaProjection(
+                    cover = exactCover, reducedMotion = reducedMotion, light = requireNotNull(stageLights),
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            Box(Modifier.align(Alignment.TopCenter).fillMaxWidth(0.846f)
+                .padding(top = d(49f)).height(d(1f)).background(Color.White.copy(alpha = 0.19f)))
+            Box(Modifier.align(Alignment.TopStart).padding(start = maxWidth * 0.077f, top = d(49f))
+                .width(d(56f)).height(d(2f)).background(accent))
+            Row(
+                Modifier.align(Alignment.TopCenter).fillMaxWidth(0.846f).padding(top = d(25f)),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("S P O T V   /   S H O W T I M E", color = Color.White.copy(alpha = 0.86f),
+                    fontSize = t(12f), fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.weight(1f))
+                val title = listOf(np.title, np.artist).filter { it.isNotBlank() }.joinToString("  /  ")
+                Text(title, color = Color.White.copy(alpha = 0.86f),
+                    fontSize = t(14f), fontWeight = FontWeight.Medium, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth(0.56f),
+                    textAlign = TextAlign.End)
+            }
+            Box(
+                Modifier.align(Alignment.TopCenter).padding(top = d(54f))
+                    .fillMaxWidth(0.98f).height(d(400f))
+            ) {
+                val state by lyricsVm.uiState.collectAsStateWithLifecycle()
+                val stageHasLyrics = state.requestTrackId == np.trackId && !state.track?.lines.isNullOrEmpty()
+                if (stageHasLyrics) key(settingsVersion) {
+                    if (kinetic) {
+                        val clock = rememberLyricsClock(lyricsVm)
+                        val beat = remember(state.track) { state.track?.let { Beats.fromLyrics(it) } ?: FlatBeatClock() }
+                        KineticLyrics(
+                            viewModel = lyricsVm, beat = beat, positionMs = clock, accent = accent,
+                            baseSp = 50f * s * tvPrefs.getInt(Constants.PREF_KEY_LYRICS_SIZE_PERCENT, 100) / 100f,
+                            modifier = Modifier.fillMaxSize(), reducedMotion = reducedMotion, embedded = true,
+                            showPreview = !controlsShown,
+                        )
+                    } else {
+                        LyricsView(viewModel = lyricsVm, modifier = Modifier.fillMaxSize())
                     }
-                } else null,
-            )
+                }
+                if (!stageHasLyrics) CinemaStatus(
+                    np = np, isLoading = !np.isPodcast && (state.isLoading || state.requestTrackId != np.trackId),
+                    accent = accent, scale = s,
+                )
+            }
+        } else if (!viewingMode.showsLyrics) {
+            MinimalTitle(Modifier.align(Alignment.Center).fillMaxWidth(0.84f), np, accent, s)
         }
 
         // Lyrics fill the whole screen; the title bar and controls sit on top of them.
@@ -553,88 +583,95 @@ private fun NowPlayingScreen(
 
 /** Shuffle / repeat when on: the cover's colour would vanish on the white focus ring, so use green. */
 @Composable
-private fun NowPlayingGallery(
-    modifier: Modifier, np: NowPlaying, cover: Cover?, accent: Color, scale: Float,
-    cinematic: Boolean, artworkSize: Dp, reducedMotion: Boolean,
-    lyrics: (@Composable () -> Unit)? = null,
-) {
-    val entrance = remember { androidx.compose.animation.core.Animatable(1f) }
-    LaunchedEffect(np.trackId, cinematic, reducedMotion) {
-        if (cinematic && !reducedMotion) {
-            entrance.snapTo(0f)
-            entrance.animateTo(1f, tween(720, easing = androidx.compose.animation.core.FastOutSlowInEasing))
-        } else {
-            entrance.snapTo(1f)
-        }
-    }
-    Row(
-        modifier.graphicsLayer {
-            val p = entrance.value
-            alpha = 0.68f + 0.32f * p
-            translationY = (1f - p) * 10.dp.toPx() * scale
-        },
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.width((if (cinematic) 24f else 38f).times(scale).dp).height((3f * scale).dp)
-                    .clip(RoundedCornerShape((2f * scale).dp)).background(accent))
-                Spacer(Modifier.width((10f * scale).dp))
-                Text(if (np.isPlaying && cinematic) "SPOTV / STAGE"
-                    else if (np.isPlaying) "NOW PLAYING" else "PAUSED",
-                    color = Color.White.copy(alpha = 0.68f), fontSize = (13f * scale).sp,
-                    letterSpacing = (2f * scale).sp, fontWeight = FontWeight.SemiBold)
+private fun CinemaStatus(np: NowPlaying, isLoading: Boolean, accent: Color, scale: Float) {
+    Box(Modifier.fillMaxSize().padding(start = (74f * scale).dp), contentAlignment = Alignment.CenterStart) {
+        Column(Modifier.fillMaxWidth(0.75f)) {
+            val label = when {
+                isLoading -> "SETTING THE STAGE"
+                np.isPodcast -> "SPOKEN WORD"
+                else -> "LISTENING MODE"
             }
-            Spacer(Modifier.height((12f * scale).dp))
-            Text(np.title, color = Color.White,
-                fontSize = ((if (cinematic) 27f else 59f) * scale).sp,
-                lineHeight = ((if (cinematic) 30f else 62f) * scale).sp,
-                fontWeight = FontWeight.Bold, maxLines = if (cinematic) 1 else 2,
-                overflow = TextOverflow.Ellipsis)
-            Spacer(Modifier.height((7f * scale).dp))
-            Text(np.artist, color = Color.White.copy(alpha = 0.70f),
-                fontSize = ((if (cinematic) 16f else 23f) * scale).sp, maxLines = 1,
-                overflow = TextOverflow.Ellipsis)
-            if (lyrics != null) {
-                Spacer(Modifier.height((12f * scale).dp))
-                Box(Modifier.fillMaxWidth().height((294f * scale).dp)) { lyrics() }
-            }
-        }
-        if (cinematic) {
-            Spacer(Modifier.width((46f * scale).dp))
-            Box(
-                Modifier.size(artworkSize + (36f * scale).dp)
-                    .drawWithCache {
-                        val edge = 1.dp.toPx()
-                        val inset = (6f * scale).dp.toPx()
-                        val round = androidx.compose.ui.geometry.CornerRadius((10f * scale).dp.toPx())
-                        onDrawBehind {
-                            drawRoundRect(Color.White.copy(alpha = 0.12f),
-                                topLeft = Offset(inset, inset),
-                                size = Size(size.width - inset * 2f, size.height - inset * 2f),
-                                cornerRadius = round, style = Stroke(edge))
-                            val mark = (22f * scale).dp.toPx()
-                            drawLine(accent.copy(alpha = 0.88f), Offset(inset, inset),
-                                Offset(inset + mark, inset), strokeWidth = edge * 2f)
-                            drawLine(accent.copy(alpha = 0.88f), Offset(inset, inset),
-                                Offset(inset, inset + mark), strokeWidth = edge * 2f)
-                            drawLine(accent.copy(alpha = 0.55f), Offset(size.width - inset, size.height - inset),
-                                Offset(size.width - inset - mark, size.height - inset), strokeWidth = edge * 2f)
-                        }
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                CoverArt(cover, artworkSize, reducedMotion)
-            }
+            Text(label, color = accent, fontSize = (13f * scale).sp,
+                letterSpacing = (3f * scale).sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height((13f * scale).dp))
+            Text(np.title, color = Color.White, fontSize = (52f * scale).sp,
+                lineHeight = (56f * scale).sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height((9f * scale).dp))
+            Text(
+                if (isLoading) np.artist else if (np.isPodcast) np.artist else "Lyrics aren't available for this track",
+                color = Color.White.copy(alpha = 0.67f), fontSize = (21f * scale).sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
 
+/** Artwork is a projection across the stage, not a separate card competing with the lyric. */
 @Composable
-private fun StageLights(
-    accent: Color, lyricsVm: LyricsViewModel, position: androidx.compose.runtime.LongState,
-    reducedMotion: Boolean, modifier: Modifier,
+private fun CinemaProjection(
+    cover: Cover?, reducedMotion: Boolean, light: androidx.compose.runtime.State<Float>, modifier: Modifier,
 ) {
+    Box(modifier) {
+        Crossfade(
+            targetState = cover, animationSpec = tween(if (reducedMotion) 0 else 950),
+            label = "stage-cover-projection",
+            modifier = Modifier.align(Alignment.CenterEnd).fillMaxWidth(0.76f).fillMaxHeight(),
+        ) { projection ->
+            if (projection != null) Image(
+                bitmap = projection.image, contentDescription = null,
+                contentScale = ContentScale.Crop, alignment = Alignment.CenterEnd,
+                filterQuality = FilterQuality.Medium,
+                modifier = Modifier.fillMaxSize().graphicsLayer {
+                    // The projection takes the spotlight during interludes; the lyric takes it back.
+                    alpha = 0.78f - 0.25f * light.value
+                },
+            )
+        }
+        Box(Modifier.fillMaxSize().drawWithCache {
+            val night = Color(0xFF0D0B17)
+            val curtain = Brush.horizontalGradient(
+                0f to night, 0.24f to night, 0.39f to night.copy(alpha = 0.96f),
+                0.65f to night.copy(alpha = 0.63f), 0.88f to night.copy(alpha = 0.12f),
+                1f to night.copy(alpha = 0.25f),
+            )
+            val letterbox = Brush.verticalGradient(
+                0f to night.copy(alpha = 0.94f), 0.15f to Color.Transparent,
+                0.65f to Color.Transparent, 1f to night.copy(alpha = 0.98f),
+            )
+            onDrawBehind {
+                drawRect(curtain)
+                drawRect(letterbox)
+            }
+        })
+    }
+}
+
+@Composable
+private fun MinimalTitle(modifier: Modifier, np: NowPlaying, accent: Color, scale: Float) {
+    Column(modifier) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.width((38f * scale).dp).height((3f * scale).dp)
+                .clip(RoundedCornerShape((2f * scale).dp)).background(accent))
+            Spacer(Modifier.width((10f * scale).dp))
+            Text(if (np.isPlaying) "NOW PLAYING" else "PAUSED",
+                color = Color.White.copy(alpha = 0.68f), fontSize = (13f * scale).sp,
+                letterSpacing = (2f * scale).sp, fontWeight = FontWeight.SemiBold)
+        }
+        Spacer(Modifier.height((12f * scale).dp))
+        Text(np.title, color = Color.White, fontSize = (59f * scale).sp,
+            lineHeight = (62f * scale).sp, fontWeight = FontWeight.Bold, maxLines = 2,
+            overflow = TextOverflow.Ellipsis)
+        Spacer(Modifier.height((7f * scale).dp))
+        Text(np.artist, color = Color.White.copy(alpha = 0.70f),
+            fontSize = (23f * scale).sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun rememberStageLight(
+    lyricsVm: LyricsViewModel, position: androidx.compose.runtime.LongState, reducedMotion: Boolean,
+): androidx.compose.runtime.State<Float> {
     val state by lyricsVm.uiState.collectAsStateWithLifecycle()
     val timeline = remember(state.track) {
         state.track?.let { com.almog.spotv.lyrics.kinetic.KineticTimelineBuilder.build(it) }
@@ -652,9 +689,13 @@ private fun StageLights(
             }
         }
     }
-    val light = androidx.compose.animation.core.animateFloatAsState(
+    return androidx.compose.animation.core.animateFloatAsState(
         level, tween(if (reducedMotion) 0 else 1500), label = "stage-light-cue",
     )
+}
+
+@Composable
+private fun StageLights(accent: Color, light: androidx.compose.runtime.State<Float>, modifier: Modifier) {
     Box(modifier.drawWithCache {
         val w = size.width
         val h = size.height
