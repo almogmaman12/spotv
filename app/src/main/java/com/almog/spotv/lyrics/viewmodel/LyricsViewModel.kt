@@ -5,7 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.almog.spotv.DebugLog
 import com.almog.spotv.lyrics.model.LyricLine
 import com.almog.spotv.lyrics.model.LyricTrack
-import com.almog.spotv.lyrics.model.withSynthesizedWordSync
+import kotlinx.coroutines.CancellationException
 import com.almog.spotv.lyrics.repository.LyricsRepository
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,7 +25,12 @@ data class PlaybackAnchor(
     val anchorRealtimeMs: Long = android.os.SystemClock.elapsedRealtime(),
     val isPlaying: Boolean = false,
     val speed: Float = 1f
-)
+) {
+    internal fun positionAt(realtimeMs: Long): Long {
+        if (!isPlaying) return positionMs
+        return positionMs + ((realtimeMs - anchorRealtimeMs).coerceAtLeast(0L) * speed).toLong()
+    }
+}
 
 /**
  * Consolidated immutable UI state for synchronized lyrics rendering.
@@ -124,6 +129,7 @@ class LyricsViewModel(
 
     private var currentFetchJob: Job? = null
     private var currentSongKey: String = ""
+    private var fetchGeneration = 0L
 
     fun setAnimationEnabled(enabled: Boolean) {
         _uiState.value = _uiState.value.copy(isAnimationEnabled = enabled)
@@ -226,6 +232,7 @@ class LyricsViewModel(
         }
 
         currentSongKey = songKey
+        val generation = ++fetchGeneration
         currentFetchJob?.cancel()
 
         if (artist.isBlank() || title.isBlank()) {
@@ -233,7 +240,7 @@ class LyricsViewModel(
             return
         }
 
-        _uiState.value = _uiState.value.copy(isLoading = true)
+        _uiState.value = _uiState.value.copy(track = null, activeLineIndex = -1, isLoading = true)
         currentFetchJob = viewModelScope.launch {
             try {
                 DebugLog.d(TAG, "Fetching lyrics for '$title' by '$artist'")
@@ -251,33 +258,34 @@ class LyricsViewModel(
                         // A slower source finished with better lyrics (e.g. word-synced): swap them in
                         // while the same song is still showing.
                         viewModelScope.launch {
-                            if (currentSongKey == songKey) {
-                                _uiState.value = _uiState.value.copy(track = better.withSynthesizedWordSync())
+                            if (fetchGeneration == generation) {
+                                applyLyrics(better)
                             }
                         }
                     }
                 )
-                val displayTrack = track?.withSynthesizedWordSync()
-                if (displayTrack != null) {
-                    val preview = displayTrack.lines.take(3).joinToString(" / ") { it.rawText }
-                    DebugLog.d(TAG, "Lyrics loaded successfully: ${displayTrack.lines.size} lines from ${displayTrack.source}, wordSynced=${displayTrack.isWordSynced}. Preview: '$preview'")
-                } else {
-                    DebugLog.w(TAG, "Lyrics returned null from all providers for '$title'")
-                }
-                _uiState.value = _uiState.value.copy(
-                    track = displayTrack,
-                    activeLineIndex = -1,
-                    isLoading = false
-                )
-                updatePosition(_uiState.value.currentPositionMs)
+                if (fetchGeneration != generation) return@launch
+                // The upgrade can be posted before the initial fetch resumes.
+                if (_uiState.value.isLoading) applyLyrics(track)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                DebugLog.e(TAG, "Error loading lyrics: ${e.message}")
-                _uiState.value = _uiState.value.copy(
-                    track = null,
-                    isLoading = false
-                )
+                if (fetchGeneration != generation || !_uiState.value.isLoading) return@launch
+                DebugLog.e(TAG, "Lyrics load failed (" + e.javaClass.simpleName + ")")
+                applyLyrics(null)
             }
         }
+    }
+
+    private fun applyLyrics(track: LyricTrack?) {
+        val state = _uiState.value
+        val positionMs = state.anchor.positionAt(android.os.SystemClock.elapsedRealtime())
+        _uiState.value = state.copy(
+            track = track,
+            currentPositionMs = positionMs,
+            activeLineIndex = track?.let { findActiveLineIndex(it.lines, positionMs) } ?: -1,
+            isLoading = false
+        )
     }
 
     /**
@@ -306,6 +314,7 @@ class LyricsViewModel(
 
     fun clearLyrics() {
         currentSongKey = ""
+        fetchGeneration++
         currentFetchJob?.cancel()
         _uiState.value = _uiState.value.copy(
             track = null,

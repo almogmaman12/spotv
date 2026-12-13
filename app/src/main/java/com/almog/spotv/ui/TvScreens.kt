@@ -41,6 +41,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
@@ -72,6 +76,7 @@ import com.almog.spotv.Constants
 import com.almog.spotv.TvViewModel
 import com.almog.spotv.lyrics.ui.LyricsView
 import com.almog.spotv.TvPrefs
+import com.almog.spotv.ViewingMode
 import com.almog.spotv.lyrics.kinetic.Beats
 import com.almog.spotv.lyrics.kinetic.FlatBeatClock
 import com.almog.spotv.lyrics.kinetic.KineticLyrics
@@ -133,14 +138,16 @@ private fun TvRootContent(tv: TvViewModel, lyricsVm: LyricsViewModel) {
     LaunchedEffect(isPlaying) { if (isPlaying) ambient = false }
 
     // Burn-in protection: the whole picture wanders a few pixels, very slowly.
-    val drift = androidx.compose.animation.core.rememberInfiniteTransition(label = "drift")
-    val driftPhase by drift.animateFloat(
-        0f, (2 * Math.PI).toFloat(),
-        androidx.compose.animation.core.infiniteRepeatable(
-            tween(240_000, easing = androidx.compose.animation.core.LinearEasing),
-        ),
-        label = "driftPhase",
-    )
+    val driftPhase = if (driftOn && loggedIn && current != null && !ambient) {
+        androidx.compose.animation.core.rememberInfiniteTransition(label = "drift").animateFloat(
+            0f, (2 * Math.PI).toFloat(),
+            androidx.compose.animation.core.infiniteRepeatable(
+                tween(240_000, easing = androidx.compose.animation.core.LinearEasing),
+            ),
+            label = "driftPhase",
+        )
+    } else null
+
     BoxWithConstraints(
         Modifier
             .fillMaxSize()
@@ -154,10 +161,11 @@ private fun TvRootContent(tv: TvViewModel, lyricsVm: LyricsViewModel) {
                 }
             }
             .graphicsLayer {
-                if (driftOn) {
+                if (driftPhase != null) {
+                    val phase = driftPhase.value
                     scaleX = 1.02f; scaleY = 1.02f
-                    translationX = kotlin.math.sin(driftPhase) * 14.dp.toPx()
-                    translationY = kotlin.math.cos(driftPhase * 0.8f) * 10.dp.toPx()
+                    translationX = kotlin.math.sin(phase) * 14.dp.toPx()
+                    translationY = kotlin.math.cos(phase * 0.8f) * 10.dp.toPx()
                 }
             }
     ) {
@@ -247,8 +255,10 @@ private fun NowPlayingScreen(
     val context = androidx.compose.ui.platform.LocalContext.current
     val tvPrefs = remember(settingsVersion) { TvPrefs.prefs(context) }
     val kinetic = remember(settingsVersion) { tvPrefs.getString(TvPrefs.LYRICS_STYLE, "classic") == "kinetic" }
-    val livingBg = remember(settingsVersion) { tvPrefs.getBoolean(TvPrefs.LIVING_BG, true) }
-    val introOn = remember(settingsVersion) { tvPrefs.getBoolean(TvPrefs.INTRO, true) }
+    val viewingMode = remember(settingsVersion) { ViewingMode.fromId(tvPrefs.getString(TvPrefs.VIEWING_MODE, null)) }
+    val reducedMotion = remember(settingsVersion) { tvPrefs.getBoolean(TvPrefs.REDUCED_MOTION, false) }
+    val livingBg = !reducedMotion && tvPrefs.getBoolean(TvPrefs.LIVING_BG, true)
+    val introOn = !reducedMotion && tvPrefs.getBoolean(TvPrefs.INTRO, true)
 
     // The controls stay hidden until a remote button is pressed, then slide up and hide again.
     var lastInput by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
@@ -314,10 +324,22 @@ private fun NowPlayingScreen(
         fun d(v: Float): Dp = (v * s).dp
         fun t(v: Float): TextUnit = (v * s).sp
 
-        Backdrop(cover)
+        when (viewingMode) {
+            ViewingMode.CINEMATIC -> StageLights(accent, Modifier.fillMaxSize())
+            ViewingMode.MINIMAL -> Box(Modifier.fillMaxSize().background(Color(0xFF101017)))
+            else -> Backdrop(cover, reducedMotion)
+        }
+        if (!viewingMode.showsLyrics) {
+            NowPlayingGallery(
+                modifier = Modifier.align(Alignment.Center).fillMaxWidth(0.84f).padding(bottom = d(50f)),
+                np = np, cover = cover, accent = accent, scale = s,
+                cinematic = viewingMode == ViewingMode.CINEMATIC,
+                artworkSize = minOf(d(264f), maxWidth * 0.34f), reducedMotion = reducedMotion,
+            )
+        }
 
         // Lyrics fill the whole screen; the title bar and controls sit on top of them.
-        Box(Modifier.fillMaxSize()) {
+        if (viewingMode.showsLyrics) Box(Modifier.fillMaxSize()) {
             // Re-created when a setting changes, so size / font / translation apply at once.
             key(settingsVersion) {
                 if (kinetic) {
@@ -350,8 +372,8 @@ private fun NowPlayingScreen(
             NoLyricsHint(lyricsVm, np.isPodcast, t(26f))
         }
 
-        // Title card: a small see-through dark box, so the lyrics behind it stay calm.
-        Row(
+        // Immersive lyrics keeps the title clear until the remote wakes the controls.
+        if (viewingMode == ViewingMode.CLASSIC || (viewingMode == ViewingMode.IMMERSIVE && controlsShown)) Row(
             Modifier
                 .align(Alignment.TopStart)
                 .padding(start = d(48f), top = d(26f))
@@ -361,7 +383,7 @@ private fun NowPlayingScreen(
                 .padding(d(10f)),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            CoverArt(cover, d(64f))
+            CoverArt(cover, d(64f), reducedMotion)
             Spacer(Modifier.width(d(16f)))
             Column(Modifier.weight(1f, fill = false)) {
                 Text(
@@ -388,7 +410,7 @@ private fun NowPlayingScreen(
         }
 
         // Song change: a big title card that shrinks into the corner card.
-        if (introOn) {
+        if (introOn && viewingMode == ViewingMode.CLASSIC) {
             val p = remember(np.trackId) { androidx.compose.animation.core.Animatable(0f) }
             LaunchedEffect(np.trackId) {
                 p.snapTo(0f)
@@ -499,6 +521,116 @@ private fun NowPlayingScreen(
 }
 
 /** Shuffle / repeat when on: the cover's colour would vanish on the white focus ring, so use green. */
+@Composable
+private fun NowPlayingGallery(
+    modifier: Modifier, np: NowPlaying, cover: Cover?, accent: Color, scale: Float,
+    cinematic: Boolean, artworkSize: Dp, reducedMotion: Boolean,
+) {
+    val entrance = remember { androidx.compose.animation.core.Animatable(1f) }
+    LaunchedEffect(np.trackId, cinematic, reducedMotion) {
+        if (cinematic && !reducedMotion) {
+            entrance.snapTo(0f)
+            entrance.animateTo(1f, tween(720, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+        } else {
+            entrance.snapTo(1f)
+        }
+    }
+    Row(
+        modifier.graphicsLayer {
+            val p = entrance.value
+            alpha = 0.68f + 0.32f * p
+            translationY = (1f - p) * 10.dp.toPx() * scale
+        },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            if (cinematic) {
+                Text("S P O T V   /   S T A G E",
+                    color = Color.White.copy(alpha = 0.55f), fontSize = (12f * scale).sp,
+                    fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height((24f * scale).dp))
+            }
+            Box(Modifier.width((38f * scale).dp).height((3f * scale).dp)
+                .clip(RoundedCornerShape((2f * scale).dp)).background(accent))
+            Spacer(Modifier.height((15f * scale).dp))
+            Text(if (np.isPlaying) "NOW PLAYING" else "PAUSED",
+                color = Color.White.copy(alpha = 0.67f), fontSize = (13f * scale).sp,
+                letterSpacing = (2f * scale).sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height((10f * scale).dp))
+            Text(np.title, color = Color.White,
+                fontSize = ((if (cinematic) 53f else 59f) * scale).sp,
+                lineHeight = ((if (cinematic) 55f else 62f) * scale).sp,
+                fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height((10f * scale).dp))
+            Text(np.artist, color = Color.White.copy(alpha = 0.72f),
+                fontSize = (23f * scale).sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (cinematic) {
+            Spacer(Modifier.width((46f * scale).dp))
+            Box(
+                Modifier.size(artworkSize + (36f * scale).dp)
+                    .drawWithCache {
+                        val edge = 1.dp.toPx()
+                        val inset = (6f * scale).dp.toPx()
+                        val round = androidx.compose.ui.geometry.CornerRadius((10f * scale).dp.toPx())
+                        onDrawBehind {
+                            drawRoundRect(Color.White.copy(alpha = 0.12f),
+                                topLeft = Offset(inset, inset),
+                                size = Size(size.width - inset * 2f, size.height - inset * 2f),
+                                cornerRadius = round, style = Stroke(edge))
+                            val mark = (22f * scale).dp.toPx()
+                            drawLine(accent.copy(alpha = 0.88f), Offset(inset, inset),
+                                Offset(inset + mark, inset), strokeWidth = edge * 2f)
+                            drawLine(accent.copy(alpha = 0.88f), Offset(inset, inset),
+                                Offset(inset, inset + mark), strokeWidth = edge * 2f)
+                            drawLine(accent.copy(alpha = 0.55f), Offset(size.width - inset, size.height - inset),
+                                Offset(size.width - inset - mark, size.height - inset), strokeWidth = edge * 2f)
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                CoverArt(cover, artworkSize, reducedMotion)
+            }
+        }
+    }
+}
+
+@Composable
+private fun StageLights(accent: Color, modifier: Modifier) {
+    Box(modifier.drawWithCache {
+        val w = size.width
+        val h = size.height
+        val halo = Brush.radialGradient(
+            colors = listOf(accent.copy(alpha = 0.46f), accent.copy(alpha = 0.13f), Color.Transparent),
+            center = Offset(w * 0.76f, h * 0.43f),
+            radius = h * 0.76f,
+        )
+        val floor = Brush.verticalGradient(
+            colors = listOf(Color.Transparent, Color(0xB50B0913), Color(0xFF0A0810)),
+            startY = h * 0.48f, endY = h,
+        )
+        val beam = Brush.linearGradient(
+            colors = listOf(Color.Transparent, accent.copy(alpha = 0.16f), Color.Transparent),
+            start = Offset(w * 0.57f, h * 0.7f), end = Offset(w * 0.9f, h * 0.12f),
+        )
+        val rig = androidx.compose.ui.graphics.Path().apply {
+            moveTo(w * 0.91f, 0f)
+            lineTo(w * 0.99f, 0f)
+            lineTo(w * 0.84f, h * 0.68f)
+            lineTo(w * 0.43f, h * 0.78f)
+            close()
+        }
+        onDrawBehind {
+            drawRect(Color(0xFF0D0B17))
+            drawRect(halo)
+            drawPath(rig, beam)
+            drawRect(floor)
+            drawLine(accent.copy(alpha = 0.16f), Offset(w * 0.57f, h * 0.78f),
+                Offset(w * 0.94f, h * 0.78f), strokeWidth = 1.dp.toPx())
+        }
+    })
+}
+
 private fun accentOn(@Suppress("UNUSED_PARAMETER") fg: Color): Color = SpotifyGreen
 
 @Composable
@@ -519,10 +651,10 @@ private fun NoLyricsHint(lyricsVm: LyricsViewModel, podcast: Boolean, size: Text
 }
 
 @Composable
-private fun Backdrop(cover: Cover?) {
+private fun Backdrop(cover: Cover?, reducedMotion: Boolean) {
     // Slightly more saturated than the cover, so the backdrop has colour instead of grey mush.
     val vivid = remember { ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(1.35f) }) }
-    Crossfade(targetState = cover, animationSpec = tween(1000), label = "backdrop") { c ->
+    Crossfade(targetState = cover, animationSpec = tween(if (reducedMotion) 0 else 1000), label = "backdrop") { c ->
         Box(Modifier.fillMaxSize()) {
             if (c != null) {
                 Image(
@@ -557,8 +689,8 @@ private fun Backdrop(cover: Cover?) {
 }
 
 @Composable
-private fun CoverArt(cover: Cover?, size: Dp) {
-    Crossfade(targetState = cover, animationSpec = tween(500), label = "cover") { c ->
+private fun CoverArt(cover: Cover?, size: Dp, reducedMotion: Boolean = false) {
+    Crossfade(targetState = cover, animationSpec = tween(if (reducedMotion) 0 else 500), label = "cover") { c ->
         Box(
             Modifier
                 .size(size)

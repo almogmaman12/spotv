@@ -20,14 +20,19 @@ object SpicyLyricsJson {
      * line that overlaps nothing is promoted to a normal line so it is never dropped.
      */
     internal fun groupBackground(lines: List<LyricLine>): List<Pair<LyricLine, List<LyricLine>>> {
-        // Sources emit each lead followed by its own background lines, so attach by list order
-        // (not by time overlap, which pairs echoes with the wrong neighbouring lead).
+        // Preserve the source's lead ordering, but render out-of-span echoes separately.
         val groups = ArrayList<Pair<LyricLine, MutableList<LyricLine>>>()
+        var precedingLead: Pair<LyricLine, MutableList<LyricLine>>? = null
         for (line in lines) {
-            if (!line.isBackground || groups.isEmpty()) {
-                groups.add(line to ArrayList())
+            val lead = precedingLead
+            if (line.isBackground && lead != null &&
+                line.startTimeMs < lead.first.endTimeMs && lead.first.startTimeMs < line.endTimeMs
+            ) {
+                lead.second.add(line)
             } else {
-                groups.last().second.add(line)
+                val group = line to ArrayList<LyricLine>()
+                groups.add(group)
+                if (!line.isBackground) precedingLead = group
             }
         }
         return groups.sortedBy { it.first.startTimeMs }.map { it.first to it.second.toList() }

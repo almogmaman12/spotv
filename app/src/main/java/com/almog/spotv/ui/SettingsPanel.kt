@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.sp
 import com.almog.spotv.BuildConfig
 import com.almog.spotv.Constants
 import com.almog.spotv.TvPrefs
+import com.almog.spotv.ViewingMode
 import com.almog.spotv.lyrics.mobile.LyricsFonts
 import com.almog.spotv.lyrics.mobile.MobileLyricsSources
 import com.almog.spotv.lyrics.mobile.MobileTranslation
@@ -98,6 +99,8 @@ fun SettingsPanel(
     var livingBg by remember { mutableStateOf(prefs.getBoolean(TvPrefs.LIVING_BG, true)) }
     var drift by remember { mutableStateOf(prefs.getBoolean(TvPrefs.DRIFT, true)) }
     var intro by remember { mutableStateOf(prefs.getBoolean(TvPrefs.INTRO, true)) }
+    var viewingMode by remember { mutableStateOf(ViewingMode.fromId(prefs.getString(TvPrefs.VIEWING_MODE, null))) }
+    var reducedMotion by remember { mutableStateOf(prefs.getBoolean(TvPrefs.REDUCED_MOTION, false)) }
     var ambient by remember { mutableStateOf(prefs.getInt(TvPrefs.AMBIENT_MINUTES, 5)) }
 
     fun flip(key: String, now: Boolean) { prefs.edit().putBoolean(key, now).apply(); onChanged() }
@@ -128,6 +131,31 @@ fun SettingsPanel(
                 color = Color.White.copy(alpha = 0.5f), fontSize = (14f * s).sp,
             )
 
+            Header("Screen", s)
+            fun setViewingMode(delta: Int) {
+                viewingMode = step(ViewingMode.entries, viewingMode, delta)
+                prefs.edit().putString(TvPrefs.VIEWING_MODE, viewingMode.id).apply()
+                onChanged()
+            }
+            SettingRow("Now Playing layout", viewingMode.label, s, focusRequester = first,
+                note = "Choose with Left and Right. Changes appear behind this panel.",
+                onLeft = { setViewingMode(-1) }, onRight = { setViewingMode(1) })
+            fun toggleMotion() { reducedMotion = !reducedMotion; flip(TvPrefs.REDUCED_MOTION, reducedMotion) }
+            SettingRow("Reduced motion", if (reducedMotion) "On" else "Off", s,
+                note = "Cuts decorative transitions. Lyric timing and OLED protection stay active.",
+                onLeft = { toggleMotion() }, onRight = { toggleMotion() })
+            SettingRow("Song change card", if (intro) "On" else "Off", s,
+                note = "A big title card when a new song starts.",
+                onLeft = { intro = !intro; flip(TvPrefs.INTRO, intro) }, onRight = { intro = !intro; flip(TvPrefs.INTRO, intro) })
+            SettingRow("Burn-in protection", if (drift) "On" else "Off", s,
+                note = "Slowly drifts the whole picture a few pixels (OLED TVs).",
+                onLeft = { drift = !drift; flip(TvPrefs.DRIFT, drift) }, onRight = { drift = !drift; flip(TvPrefs.DRIFT, drift) })
+            val minutes = listOf(0, 1, 2, 5, 10, 20)
+            fun setAmbient(d: Int) { ambient = step(minutes, ambient, d); prefs.edit().putInt(TvPrefs.AMBIENT_MINUTES, ambient).apply(); onChanged() }
+            SettingRow("Clock after pause", if (ambient == 0) "Off" else "$ambient min", s,
+                note = "Shows a big clock and the cover when music stays paused.",
+                onLeft = { setAmbient(-1) }, onRight = { setAmbient(1) })
+
             Header("Lyrics", s)
             fun toggleStyle() {
                 style = if (style == "kinetic") "classic" else "kinetic"
@@ -135,8 +163,8 @@ fun SettingsPanel(
                 onChanged()
             }
             SettingRow(
-                "Lyrics style", if (style == "kinetic") "Kinetic" else "Classic", s, focusRequester = first,
-                note = "Kinetic: one huge line at a time; each word lights up as it is sung.",
+                "Lyrics style", if (style == "kinetic") "Kinetic" else "Classic", s,
+                note = "Kinetic: a large current line; word highlights when timed data is available.",
                 onLeft = { toggleStyle() }, onRight = { toggleStyle() },
             )
             if (style == "kinetic") {
@@ -238,19 +266,6 @@ fun SettingsPanel(
                     )
                 }
             }
-
-            Header("Screen", s)
-            SettingRow("Song change card", if (intro) "On" else "Off", s,
-                note = "A big title card when a new song starts.",
-                onLeft = { intro = !intro; flip(TvPrefs.INTRO, intro) }, onRight = { intro = !intro; flip(TvPrefs.INTRO, intro) })
-            SettingRow("Burn-in protection", if (drift) "On" else "Off", s,
-                note = "Slowly drifts the whole picture a few pixels (OLED TVs).",
-                onLeft = { drift = !drift; flip(TvPrefs.DRIFT, drift) }, onRight = { drift = !drift; flip(TvPrefs.DRIFT, drift) })
-            val minutes = listOf(0, 1, 2, 5, 10, 20)
-            fun setAmbient(d: Int) { ambient = step(minutes, ambient, d); prefs.edit().putInt(TvPrefs.AMBIENT_MINUTES, ambient).apply(); onChanged() }
-            SettingRow("Clock after pause", if (ambient == 0) "Off" else "$ambient min", s,
-                note = "Shows a big clock and the cover when music stays paused.",
-                onLeft = { setAmbient(-1) }, onRight = { setAmbient(1) })
 
             Header("Account and data", s)
             SettingRow(

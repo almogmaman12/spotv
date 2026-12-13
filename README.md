@@ -19,6 +19,17 @@ calendar, Jellyfin, settings pages...) is gone.
 - The remote's own media keys (play/pause, next, previous, rewind, fast-forward, stop) work anywhere.
 - Login happens on your phone (scan a QR code), so you never type a password with a TV remote.
 
+## TV viewing modes
+
+Open Settings with the remote's Menu key. Use Left and Right on **Now Playing layout**; Back returns to the current layout.
+
+- **Showtime:** framed album art, an artwork-tinted stage and a short title entrance.
+- **Immersive lyrics:** the title card stays out of the way until you reveal playback controls.
+- **Classic:** the original lyrics-first layout with its corner track card.
+- **Minimal:** a quiet, artwork-free title screen.
+
+**Reduced motion** removes the Showtime entrance, artwork fades and selected decorative effects without changing lyric timing or the separate burn-in protection setting. Word highlighting uses word timing where the source actually supplies it; otherwise use line sync.
+
 ## Setup
 
 1. **Spotify app.** Create one at <https://developer.spotify.com/dashboard>. Add this Redirect URI:

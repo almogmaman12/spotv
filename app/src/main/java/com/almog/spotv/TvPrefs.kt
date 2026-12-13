@@ -13,5 +13,19 @@ object TvPrefs {
     const val AMBIENT_MINUTES = "ui_ambient_minutes" // Int, 0 = off
     const val INTRO = "ui_song_intro"                // Boolean
 
+    const val REDUCED_MOTION = "ui_reduced_motion"
+    const val VIEWING_MODE = "ui_viewing_mode"
+
     fun prefs(c: Context) = c.getSharedPreferences(Constants.PREF_NAME, Context.MODE_PRIVATE)
+}
+
+enum class ViewingMode(val id: String, val label: String, val showsLyrics: Boolean) {
+    CLASSIC("classic", "Classic", true),
+    IMMERSIVE("immersive", "Immersive lyrics", true),
+    CINEMATIC("cinematic", "Showtime", false),
+    MINIMAL("minimal", "Minimal", false);
+
+    companion object {
+        fun fromId(id: String?) = entries.firstOrNull { it.id == id } ?: CLASSIC
+    }
 }
