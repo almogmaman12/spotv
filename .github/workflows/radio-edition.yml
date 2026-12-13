@@ -1,0 +1,131 @@
+name: Spotv Radio CI
+
+on:
+  push:
+    branches: [radio-edition]
+    tags: ['spotv-radio-v*']
+  pull_request:
+    branches: [radio-edition]
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    name: Radio Android tests and APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Run unit tests and build debuggable radio APK
+        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug
+      - name: Verify the radio application ID
+        shell: bash
+        run: |
+          set -euo pipefail
+          aapt=$(find "$ANDROID_HOME/build-tools" -type f -name aapt -print | sort -V | tail -1)
+          test -n "$aapt"
+          badging=$("$aapt" dump badging app/build/outputs/apk/debug/app-debug.apk)
+          grep -Fq "package: name='com.almog.spotv.radio' " <<< "$badging"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spotv-radio-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: success() || failure()
+        with:
+          name: spotv-radio-test-report
+          path: app/build/test-results/testDebugUnitTest/
+          if-no-files-found: ignore
+
+  release:
+    name: Stage a signed radio prerelease
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/spotv-radio-v')
+    needs: android
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    concurrency:
+      group: spotv-radio-release-${{ github.ref }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check explicit radio tag and branch ancestry
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^spotv-radio-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]]
+          git merge-base --is-ancestor HEAD refs/remotes/origin/radio-edition
+          if git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            echo "A radio release tag may not point to a Spotify main commit" >&2
+            exit 1
+          fi
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build the unsigned radio release APK
+        run: ./gradlew --no-daemon :app:assembleRelease
+      - name: Align, sign, and verify with the separate radio key
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          RADIO_KEYSTORE_BASE64: ${{ secrets.RADIO_KEYSTORE_BASE64 }}
+          RADIO_STORE_PASSWORD: ${{ secrets.RADIO_STORE_PASSWORD }}
+          RADIO_KEY_ALIAS: ${{ secrets.RADIO_KEY_ALIAS }}
+          RADIO_KEY_PASSWORD: ${{ secrets.RADIO_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${RADIO_KEYSTORE_BASE64:?Configure a dedicated radio signing keystore}"
+          : "${RADIO_STORE_PASSWORD:?Configure the radio store password}"
+          : "${RADIO_KEY_ALIAS:?Configure the radio key alias}"
+          : "${RADIO_KEY_PASSWORD:?Configure the radio key password}"
+          signer=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner -print | sort -V | tail -1)
+          test -n "$signer"
+          tools=$(dirname "$signer")
+          keystore=$(mktemp)
+          aligned=$(mktemp)
+          trap 'rm -f "$keystore" "$aligned"' EXIT
+          printf %s "$RADIO_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          "$tools/zipalign" -f -P 16 4 app/build/outputs/apk/release/app-release-unsigned.apk "$aligned"
+          mkdir -p release-radio
+          apk="release-radio/$RELEASE_TAG.apk"
+          "$signer" sign --ks "$keystore" --ks-key-alias "$RADIO_KEY_ALIAS" \
+            --ks-pass env:RADIO_STORE_PASSWORD --key-pass env:RADIO_KEY_PASSWORD \
+            --out "$apk" "$aligned"
+          "$signer" verify --verbose "$apk"
+          "$tools/zipalign" -c -P 16 4 "$apk"
+          badging=$("$tools/aapt" dump badging "$apk")
+          package_line=$(grep '^package:' <<< "$badging")
+          grep -Fq "name='com.almog.spotv.radio' " <<< "$package_line"
+          grep -Fq "versionName='${RELEASE_TAG#spotv-radio-v}'" <<< "$package_line"
+          rm -f "$apk.idsig"
+          (cd release-radio && sha256sum "$RELEASE_TAG.apk" > SHA256SUMS.txt)
+      - name: Create a draft, never a Spotify latest release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          gh release create "$RELEASE_TAG" \
+            "release-radio/$RELEASE_TAG.apk" release-radio/SHA256SUMS.txt \
+            --verify-tag --draft --prerelease --latest=false \
+            --title "Spotv Radio ${RELEASE_TAG#spotv-radio-v}" \
+            --notes "Standalone Spotv Radio prerelease. This package is not an update to the Spotify edition."

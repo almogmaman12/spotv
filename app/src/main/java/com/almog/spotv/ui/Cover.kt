@@ -8,7 +8,9 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.palette.graphics.Palette
 import com.almog.spotv.lyrics.mobile.canvas.StackBlur
-import com.almog.spotv.spotify.TvHttp
+import com.almog.spotv.radio.validRadioUrl
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Request
@@ -23,6 +25,8 @@ class Cover(
 )
 
 object CoverLoader {
+    private val client = OkHttpClient.Builder().callTimeout(5, TimeUnit.SECONDS).followRedirects(false).build()
+    private const val MAX_LOGO_BYTES = 750_000L
     private val cache = LruCache<String, Cover>(6)
 
     suspend fun load(url: String): Cover? {
@@ -33,8 +37,15 @@ object CoverLoader {
     }
 
     private fun download(url: String): Cover? = try {
-        val bytes: ByteArray? = TvHttp.client.newCall(Request.Builder().url(url).build()).execute().use { resp ->
-            if (resp.isSuccessful) resp.body?.bytes() else null
+        val allowed = validRadioUrl(url, publicDirectory = true)?.takeIf { it.isHttps }
+        val bytes: ByteArray? = allowed?.let {
+            client.newCall(Request.Builder().url(it).build()).execute().use { resp ->
+                val body = resp.body
+                if (!resp.isSuccessful || body == null || body.contentLength() > MAX_LOGO_BYTES) null
+                else body.source().let { source ->
+                    if (source.request(MAX_LOGO_BYTES + 1)) null else source.readByteArray()
+                }
+            }
         }
         if (bytes == null) {
             null
@@ -42,7 +53,7 @@ object CoverLoader {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
             var sample = 1
-            while (bounds.outWidth / sample > 1280) sample *= 2
+            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 640) sample *= 2
             val options = BitmapFactory.Options().apply { inSampleSize = sample }
             val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
             if (bitmap == null) {
@@ -51,7 +62,7 @@ object CoverLoader {
                 // A small copy, box-blurred, then scaled up smoothly: a soft backdrop on every TV GPU.
                 val small = StackBlur.blur(Bitmap.createScaledBitmap(bitmap, 96, 96, true), 7, 3)
                 val palette = Palette.from(bitmap).maximumColorCount(16).generate()
-                val fallback = 0xFF1DB954.toInt()
+                val fallback = 0xFF70E4BE.toInt()
                 val accent = palette.getVibrantColor(palette.getMutedColor(palette.getDominantColor(fallback)))
                 val swatches = listOfNotNull(
                     palette.vibrantSwatch, palette.lightVibrantSwatch, palette.darkVibrantSwatch,

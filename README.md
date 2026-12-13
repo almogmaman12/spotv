@@ -1,73 +1,38 @@
-# SpotTV
+# Spotv Radio
 
-A TV version of [SpotifyTablet](https://github.com/almogmaman12/SpotifyTablet): a big, remote-friendly
-"now playing" screen for Android TV with the album cover, large playback controls and the full
-synchronized lyrics engine. Everything else from the tablet app (lights, always-on display, weather,
-calendar, Jellyfin, settings pages...) is gone.
+An independent Android TV internet radio edition of Spotv. Package:
+`com.almog.spotv.radio`. Install it alongside `com.almog.spotv`; each app has
+its own data directory, permissions, preferences, installation and upgrade path.
+This branch does not replace or merge into the Spotify edition on `main`.
 
-## What it does
+## First preview
 
-- Shows whatever is playing on your Spotify account (phone, speaker, the TV's own Spotify app...).
-- Cover art with a blurred, colour-matched backdrop.
-- Lyrics: the same engine as SpotifyTablet (Spicy Lyrics Mobile renderer, word-by-word karaoke sync,
-  LRCLIB / Spicy / AMLL / Unison / NetEase / ... sources, translation and romanization, disk cache,
-  prefetching of the next songs). The text size follows the TV's screen height.
-- Big controls you can reach with the D-pad: shuffle, previous, play/pause, next, repeat. The focused
-  button grows and turns white. The controls fade out while a song plays; the first button press
-  wakes them.
-- D-pad up from the buttons focuses the progress bar: left/right jump 10 s.
-- The remote's own media keys (play/pause, next, previous, rewind, fast-forward, stop) work anywhere.
-- Login happens on your phone (scan a QR code), so you never type a password with a TV remote.
+- Radio Browser discovery: worldwide popular stations; lookup by station, two-letter country
+  code, language, and genre; Israel, music and talk shortcuts; paginated results and mirror
+  failover. Local favorites, recent stations, last station and manual stream URLs.
+- Android Media3 background playback and system media controls, single decoded stream,
+  automatic audio focus, retry/fallback, and no pretend previous/next song controls.
+- Listening Room with station art, a steady artwork-tinted backdrop, and late-bound lyrics.
+  No Spotify account, process, session, or Spotify API is used.
+- ICY and in-band ID3 artist/title parsing are not proof of a song offset. When the recognized
+  artist/title matches an unambiguous LRCLIB result, lyrics can be read without highlighting.
+  If available, choose a heard line to opt into manual line synchronization and trim by ±0.5 s.
+  Manual sync is reset on song/station change or loss of playback. No timestamps are inferred
+  from the stream clock, and this LRCLIB path does not invent synchronized letters or words.
+  The original Kinetic/Showtime rendering primitives are retained for real timestamps.
 
-## TV viewing modes
+## Develop
 
-Open Settings with the remote's Menu key. Use Left and Right on **Now Playing layout**; Back returns to the current layout.
+Build using Android Studio or `./gradlew testDebugUnitTest assembleDebug` with JDK 17+
+and Android SDK 35. For a Windows checkout open the `radio-edition` worktree as a separate
+project. Verify the APK package ID before TV installation. For CI and separate signing, see
+[Radio releases](docs/RADIO-RELEASES.md).
 
-- **Showtime:** a steady album projection behind a single, full-screen lyric. Short words use Kinetic's soft attack; held words stretch and settle, with shaped letters opening outward where safe. There are no line-triggered screen flashes. Reduced Motion keeps timed emphasis without word movement. Plain lyrics stay readable without invented timestamps.
-- **Immersive lyrics:** the title card stays out of the way until you reveal playback controls.
-- **Classic:** the original lyrics-first layout with its corner track card.
-- **Minimal:** a quiet, artwork-free title screen.
+## Not validated as production features
 
-**Reduced motion** removes the Showtime entrance, artwork fades and selected decorative effects without changing lyric timing or the separate burn-in protection setting. Word highlighting uses word timing where the source actually supplies it; otherwise use line sync.
-
-## Setup
-
-1. **Spotify app.** Create one at <https://developer.spotify.com/dashboard>. Add this Redirect URI:
-   `https://almogmaman12.github.io/spotv/callback.html`
-   (no client secret is needed: the login uses PKCE).
-2. **GitHub Pages.** In this repo: Settings -> Pages -> deploy from branch `main`, folder `/docs`.
-   `docs/callback.html` is the small page Spotify redirects to; it hands the login code to the TV over
-   your local network. If you host it elsewhere, set `SPOTIFY_REDIRECT_URI` to that URL.
-3. **Secrets.** Copy `local.properties.example` to `local.properties` and fill in
-   `SPOTIFY_CLIENT_ID` and `SPICY_LYRICS_API_KEY`. (Or add them as repository secrets and download the
-   APK from the Build workflow.)
-4. **Build and install.** Open in Android Studio, or `./gradlew assembleDebug` and
-   `adb install app/build/outputs/apk/debug/app-debug.apk` (Android TV 10+ / API 29+).
-5. **First start.** The TV shows a QR code. Scan it with a phone on the same Wi-Fi, log in to Spotify
-   and tap Agree. The TV picks up from there and remembers the login.
-
-## How the login works
-
-Spotify TVs have no browser, so the TV serves a tiny page on your network
-(`http://<tv-ip>:8765/`). Your phone opens it and is sent to Spotify. Spotify redirects to the https page
-in `docs/` which bounces the phone back to the TV with the login code (only private network addresses
-are accepted). The TV trades the code for tokens using the PKCE verifier it kept to itself.
-
-## Lyrics timing
-
-If lyrics run early or late because of audio delay on your TV or soundbar, set the
-`lyrics_offset_ms` value (milliseconds, positive = earlier) in the `SpotifyPrefs` shared preferences,
-for example with `adb shell`. An on-screen setting is a good next step.
-
-## Layout of the code
-
-- `lyrics/` - the lyrics engine, copied unchanged from SpotifyTablet (package renamed).
-- `spotify/` - login (`SpotifyAuth`, `PairingServer`), Web API client, polling + commands.
-- `ui/` - the TV screens, focusable controls, cover loading.
-- `MainActivity.kt` - wires the player to the lyrics engine and handles the remote's media keys.
-
-## Licence notes
-
-The lyrics renderer is a port of [Spicy Lyrics Mobile](https://github.com/spicylyrics/mobile)
-(AGPL-3.0); see `app/src/main/java/com/almog/spotv/lyrics/mobile/LICENSE-spicy-lyrics-mobile` and the
-NOTICE files next to it.
+Automatic acoustic alignment, short-sample fingerprint coverage, track-version calibration,
+broadcast delay estimates, over-the-air metadata accuracy and long-running TV frame pacing are
+open. No microphone is requested and no audio samples are uploaded. Radio-specific EQ,
+rewind, worldwide station-quality guarantees, fine-grained word/letter sync in live broadcasts
+and recommendation history synchronization are not part of this preview. Directory availability
+is the directory's most recent check, not an assurance a broadcaster is reachable today.

@@ -330,7 +330,10 @@ class LyricsViewModel(
     }
 
     @androidx.annotation.VisibleForTesting
-    fun setLoadedTrackForTesting(track: LyricTrack?) {
+    fun setLoadedTrackForTesting(track: LyricTrack?) = useSuppliedTrack(track)
+
+    /** Presentation entry point for a trusted caller with a resolved lyrics document. */
+    fun useSuppliedTrack(track: LyricTrack?) {
         _uiState.value = _uiState.value.copy(
             track = track,
             activeLineIndex = -1,

@@ -1,19 +1,7 @@
-import java.util.Properties
-
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
-}
-
-// Secrets come from local.properties (never committed) or, in CI, from environment variables.
-def localProps = new Properties()
-def localPropsFile = rootProject.file("local.properties")
-if (localPropsFile.exists()) {
-    localPropsFile.withInputStream { localProps.load(it) }
-}
-def prop = { String key, String fallback = '' ->
-    (localProps[key] ?: System.getenv(key) ?: fallback).toString()
 }
 
 android {
@@ -21,17 +9,15 @@ android {
     compileSdk 35
 
     defaultConfig {
-        applicationId "com.almog.spotv"
+        applicationId "com.almog.spotv.radio"
         minSdk 29
         targetSdk 35
         versionCode 1
         versionName "0.1.0"
 
-        buildConfigField "String", "SPOTIFY_CLIENT_ID", "\"${prop('SPOTIFY_CLIENT_ID')}\""
-        // The https page that hands the login code back to the TV (docs/callback.html on GitHub Pages).
-        buildConfigField "String", "SPOTIFY_REDIRECT_URI",
-                "\"${prop('SPOTIFY_REDIRECT_URI', 'https://almogmaman12.github.io/spotv/callback.html')}\""
-        buildConfigField "String", "SPICY_LYRICS_API_KEY", "\"${prop('SPICY_LYRICS_API_KEY')}\""
+        // Radio does not initialize the inherited Spotify-oriented lyrics clients.
+        buildConfigField "String", "SPICY_LYRICS_API_KEY", '""'
+
     }
 
     packaging {
@@ -85,9 +71,13 @@ dependencies {
     implementation 'androidx.lifecycle:lifecycle-runtime-compose:2.8.7'
     debugImplementation libs.androidx.ui.tooling
 
-    // Cover colours, QR code for the phone login
+    // Station logo palette and artwork
     implementation libs.androidx.palette
-    implementation 'com.google.zxing:core:3.5.3'
+
+    // Radio uses one native pipeline for playback, metadata, focus and media controls.
+    implementation 'androidx.media3:media3-exoplayer:1.6.1'
+    implementation 'androidx.media3:media3-exoplayer-hls:1.6.1'
+    implementation 'androidx.media3:media3-session:1.6.1'
 
     // Networking
     implementation libs.okhttp
