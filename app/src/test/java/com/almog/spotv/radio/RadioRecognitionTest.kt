@@ -41,4 +41,10 @@ class RadioRecognitionTest {
             RadioRecognition.fromIcy("A Song by Artist - Classic Vinyl on walmradio.com", "Classic Vinyl HD"))
         assertNull(RadioRecognition.fromIcy("Station promo - Classic Vinyl on walmradio.com", "Classic Vinyl HD"))
     }
+    @Test fun listenerCanNameHebrewTrackWithoutCreatingSongTime() {
+        assertEquals(RadioTrackIdentity("אביב גפן", "שיר הסמרטוטים"),
+            RadioRecognition.fromManual(" אביב גפן ", "שיר הסמרטוטים", "Glglz"))
+        assertNull(RadioRecognition.fromManual("Glglz", "News", "Glglz"))
+        assertNull(RadioRecognition.fromManual("Artist", "", "Glglz"))
+    }
 }

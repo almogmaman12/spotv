@@ -75,6 +75,18 @@ object RadioRecognition {
         return RadioTrackIdentity(artist, title)
     }
 
+    /** A listener explicitly names this song; this is neither recognition nor a time anchor. */
+    fun fromManual(artist: String, title: String, stationName: String? = null): RadioTrackIdentity? {
+        val who = artist.trim()
+        val what = title.trim()
+        if (!who.validPart() || !what.validPart() || (who + what).any(Char::isISOControl)) return null
+        val station = stationName?.let(::key)
+        val a = key(who)
+        val t = key(what)
+        if (a == t || a == station || t == station || a in nonMusic || t in nonMusic) return null
+        return RadioTrackIdentity(who, what)
+    }
+
     /**
      * Create only after independent evidence of song-relative playback (or a manual user sync).
      * A metadata transition, decoder time or stream buffer timestamp alone is not such evidence.

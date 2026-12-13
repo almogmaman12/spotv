@@ -190,7 +190,12 @@ class RadioActivity : ComponentActivity() {
             } finally { loading = false }
         }
 
-        val song = playback.song
+        var enteredSong by remember(playback.stationId, playback.song) { mutableStateOf<RadioTrackIdentity?>(null) }
+        var enteredArtist by remember { mutableStateOf("") }
+        var enteredTitle by remember { mutableStateOf("") }
+        var lookupTry by remember { mutableIntStateOf(0) }
+        val song = playback.song ?: enteredSong
+        val suppliedByListener = playback.song == null && enteredSong != null
         var lyricResult by remember(song, playback.stationId) { mutableStateOf<RadioLyricResult?>(null) }
         var anchoring by remember(song, playback.stationId) { mutableStateOf(false) }
         var manual by remember(song, playback.stationId) { mutableStateOf<RadioPositionAnchor?>(null) }
@@ -202,11 +207,23 @@ class RadioActivity : ComponentActivity() {
             lyrics.clearLyrics()
             lyrics.setPlaybackAnchor(0, false)
         }
-        LaunchedEffect(song, playback.stationId, showLyrics, stage) {
+        LaunchedEffect(song, playback.stationId, showLyrics, stage, lookupTry) {
             if (song != null && (showLyrics || stage) && lyricResult == null) {
                 lyricResult = lyricFinder.lookup(song.artist, song.title)
             }
         }
+        LaunchedEffect(playback.status, playback.wantsPlayback) {
+            if (playback.status in listOf("Reconnecting", "Stream unavailable", "Tuning") || !playback.wantsPlayback) {
+                enteredSong = null
+            }
+        }
+
+        LaunchedEffect(enteredSong) {
+            val entry = enteredSong ?: return@LaunchedEffect
+            delay(360_000)
+            if (enteredSong == entry) enteredSong = null
+        }
+
         LaunchedEffect(playback.playing, playback.status, manual) {
             val mark = manual
             if (!playback.playing) {
@@ -272,6 +289,20 @@ class RadioActivity : ComponentActivity() {
                     if (manual != null && !showLyrics && playback.playing) {
                         KineticLyrics(lyrics, beat, clock, Brass, 19f, Modifier.weight(1f).fillMaxWidth(), reduced, embedded = true)
                     } else if (showLyrics) {
+                        if (playback.song == null && playback.stationId.isNotBlank() && !anchoring) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (suppliedByListener) Text("Entered by you · not verified by the station", color = Sea, fontSize = 12.sp)
+                                RadioButton(if (suppliedByListener) "Change song" else "Enter artist and song") {
+                                    enteredArtist = enteredSong?.artist.orEmpty()
+                                    enteredTitle = enteredSong?.title.orEmpty()
+                                    overlay = "song"
+                                }
+                                if (suppliedByListener) RadioButton("Clear song") { enteredSong = null }
+                            }
+                        }
+                        if (lyricResult == RadioLyricResult.Unavailable) {
+                            RadioButton("Retry lyrics") { lyricResult = null; lookupTry++ }
+                        }
                         if (found?.manualTimedTrack != null) {
                             RadioButton(if (anchoring) "Read as text" else "Sync manually to a line") { anchoring = !anchoring }
                         }
@@ -305,6 +336,7 @@ class RadioActivity : ComponentActivity() {
                                 Text(playback.stationName.ifBlank { last?.name ?: "Find a station to tune in" }, color = Sea, fontSize = 15.sp)
                                 Text(song?.title ?: "Live radio", color = Color.White, fontSize = 51.sp, fontWeight = FontWeight.ExtraBold)
                                 Text(song?.artist ?: "Song details appear when the station provides them.", color = Soft, fontSize = 17.sp)
+                                if (suppliedByListener) Text("Entered by you", color = Sea, fontSize = 12.sp)
                             }
                             logo?.let { cover ->
                                 Image(cover.image, contentDescription = "Station logo", modifier = Modifier.size(128.dp)
@@ -363,6 +395,20 @@ class RadioActivity : ComponentActivity() {
             }
         }
         LaunchedEffect(Unit) { homeFocus.requestFocus() }
+        if (overlay == "song") {
+            val identity = RadioRecognition.fromManual(enteredArtist, enteredTitle, playback.stationName)
+            AlertDialog(onDismissRequest = { overlay = "" }, title = { Text("What song are you hearing?") }, text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Some live streams send no song details. Enter the song you hear to look up lyrics. This won't start automatic synchronization.", color = Soft)
+                    OutlinedTextField(enteredArtist, { enteredArtist = it }, label = { Text("Artist") }, singleLine = true)
+                    OutlinedTextField(enteredTitle, { enteredTitle = it }, label = { Text("Song title") }, singleLine = true)
+                }
+            }, confirmButton = { RadioButton("Find lyrics", enabled = identity != null) {
+                enteredSong = identity; anchoring = false; manual = null
+                lyrics.clearLyrics(); lyrics.setPlaybackAnchor(0, false)
+                showLyrics = true; overlay = ""
+            } }, dismissButton = { RadioButton("Cancel") { overlay = "" } })
+        }
         if (overlay == "custom") {
             val station = RadioStation.custom(customName, customUrl)
             AlertDialog(onDismissRequest = { overlay = "" }, title = { Text("Tune a custom stream") }, text = {
