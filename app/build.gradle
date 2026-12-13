@@ -27,6 +27,9 @@ android {
         }
     }
 
+    // Local debug probe only. CI/release builds do not need or ship an experimental native library.
+    sourceSets.debug.jniLibs.srcDir(layout.buildDirectory.dir("generated/radioFingerprints/jniLibs"))
+
     buildTypes {
         release {
             minifyEnabled false

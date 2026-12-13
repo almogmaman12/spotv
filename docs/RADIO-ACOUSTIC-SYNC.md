@@ -65,3 +65,21 @@ For finding Glglz candidates, Tuneping's no-key lookup did not have the saved
 station ID. AirplayChart lists this specific station and has a documented
 free key API, but current-play responses require authentication. Logged play
 times are only candidate hints, never an anchor for what the TV outputs.
+
+## Local Android fingerprint probe
+
+Build from Windows with JDK 17+, Android NDK 29.0.13846066, CMake and Ninja:
+`tools/radio/build-native-probe.ps1 -Abi armeabi-v7a -Cmake <cmake.exe> -Ninja <ninja.exe>`,
+then `gradlew.bat assembleDebug`. The script pins official Chromaprint 1.5.1
+and KissFFT 131.1.0 source commits, uses the Android NDK, and writes the
+library under ignored Gradle build output. Normal CI and release builds do
+not build or ship this native debug probe. Keep it local until redistribution
+requirements are addressed. Chromaprint as built is LGPL-2.1; KissFFT is
+BSD-3-Clause. See the upstream LICENSE.md and COPYING.
+
+The debug process reads one 11-second PCM window from its existing sink. A
+worker calculates the fingerprint, clears the PCM and fingerprint arrays,
+and logs only a frame count after the sink clock reaches the end of that
+window. It does not access the microphone, save broadcast audio, call Shazam
+or send audio/signatures to a third party. It does not unlock lyrics or
+claim a track match.

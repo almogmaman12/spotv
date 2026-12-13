@@ -26,6 +26,8 @@ internal class RadioClockProbeRenderers(context: Context) : DefaultRenderersFact
         private var sampleRate = 0
         private var channels = 0
         private var pcm = false
+        private var pcm16 = false
+        private val fingerprintProbe = RadioPcmFingerprintProbe()
         private var acceptedStartUs = C.TIME_UNSET
         private var latestUs = C.TIME_UNSET
         private var reported = false
@@ -35,11 +37,15 @@ internal class RadioClockProbeRenderers(context: Context) : DefaultRenderersFact
             sampleRate = inputFormat.sampleRate
             channels = inputFormat.channelCount
             pcm = inputFormat.sampleMimeType == "audio/raw"
+            pcm16 = pcm && inputFormat.pcmEncoding == C.ENCODING_PCM_16BIT
             clearClock()
         }
 
         override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
             val hadData = buffer.hasRemaining()
+            if (pcm16 && hadData && presentationTimeUs != C.TIME_UNSET) {
+                fingerprintProbe.offer(buffer, presentationTimeUs, sampleRate, channels)
+            }
             val consumed = super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
             if (pcm && consumed && hadData && presentationTimeUs != C.TIME_UNSET && presentationTimeUs >= 0L) {
                 if (acceptedStartUs == C.TIME_UNSET) acceptedStartUs = presentationTimeUs
@@ -55,6 +61,9 @@ internal class RadioClockProbeRenderers(context: Context) : DefaultRenderersFact
                 reported = true
                 Log.i(TAG, "live decoded PCM rate=$sampleRate channels=$channels; queued and presented clocks observed")
             }
+            if (outputUs >= 0L) fingerprintProbe.takePresented(outputUs)?.let { window ->
+                Log.i(TAG, "local Chromaprint ready: ${window.frames} frames from 11s presented audio")
+            }
             return outputUs
         }
 
@@ -66,6 +75,7 @@ internal class RadioClockProbeRenderers(context: Context) : DefaultRenderersFact
             acceptedStartUs = C.TIME_UNSET
             latestUs = C.TIME_UNSET
             reported = false
+            fingerprintProbe.clear()
         }
     }
 
