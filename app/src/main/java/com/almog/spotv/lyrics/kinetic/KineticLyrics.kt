@@ -65,7 +65,11 @@ import kotlin.math.min
 import kotlin.math.sqrt
 
 /** One displayed word (syllables with no space between them are joined). */
-internal class KWord(val text: String, val startMs: Long, val endMs: Long, val motion: Motion)
+internal data class KPart(val offsets: IntRange, val startMs: Long, val endMs: Long)
+internal class KWord(
+    val text: String, val startMs: Long, val endMs: Long, val motion: Motion,
+    val parts: List<KPart> = emptyList(),
+)
 
 internal fun wordsOf(line: LyricLine, beatPeriodMs: Float): List<KWord> {
     if (!line.isWordSynced) return emptyList()
@@ -74,15 +78,24 @@ internal fun wordsOf(line: LyricLine, beatPeriodMs: Float): List<KWord> {
         var sb = StringBuilder()
         var start = 0L
         var end = 0L
+        var parts = ArrayList<KPart>()
         for ((i, w) in line.words.withIndex()) {
-            if (sb.isEmpty()) start = w.startTimeMs
-            sb.append(w.text.trim())
-            end = w.endTimeMs
+            val chunk = w.text.trim()
+            if (chunk.isNotEmpty()) {
+                if (sb.isEmpty()) {
+                    start = w.startTimeMs
+                    end = w.endTimeMs
+                } else end = maxOf(end, w.endTimeMs)
+                val offset = sb.length
+                sb.append(chunk)
+                parts += KPart(offset until sb.length, w.startTimeMs, w.endTimeMs)
+            }
             val last = i == line.words.lastIndex
             if (w.trailingSpace || last || w.text.endsWith(" ")) {
                 val t = sb.toString()
-                if (t.isNotBlank()) out.add(KWord(t, start, end, WordMotion.classify(t, end - start, beatPeriodMs)))
+                if (t.isNotBlank()) out.add(KWord(t, start, end, WordMotion.classify(t, end - start, beatPeriodMs), parts))
                 sb = StringBuilder()
+                parts = ArrayList()
             }
         }
     }
@@ -235,7 +248,7 @@ fun KineticLyrics(
                                         }
                                         // A slow drift across the length of the line keeps the screen alive.
                                         val prog = ((positionMs() - entry.startMs).toFloat() / (entry.endMs - entry.startMs).coerceAtLeast(500L)).coerceIn(0f, 1f)
-                                        translationX = if (reducedMotion) 0f else (0.5f - prog) * 16.dp.toPx()
+                                        translationX = if (reducedMotion || embedded) 0f else (0.5f - prog) * 16.dp.toPx()
                                     }
                                     .padding(start = screenW * 0.07f, end = screenW * 0.07f, top = screenH * (if (embedded) 0.12f else 0.22f), bottom = screenH * (if (embedded) 0.20f else 0.15f)),
                                 horizontalAlignment = Alignment.Start,

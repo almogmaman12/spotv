@@ -36,6 +36,26 @@ class ShowtimeParagraphTest {
         assertEquals(listOf(0..2, 4..8), paragraph.ranges)
     }
 
+    @Test fun joiningProviderSyllablesPreservesExactWindowsAndOffsets() {
+        val line = com.almog.spotv.lyrics.model.LyricLine(300, 1700, listOf(
+            com.almog.spotv.lyrics.model.WordSync("to", 300, 420, trailingSpace = false),
+            com.almog.spotv.lyrics.model.WordSync("geth", 680, 1375, trailingSpace = false),
+            com.almog.spotv.lyrics.model.WordSync("er", 1410, 1700),
+        ))
+        val word = wordsOf(line, 500f).single()
+        assertEquals("together", word.text)
+        assertEquals(listOf(KPart(5..6, 300, 420), KPart(7..10, 680, 1375),
+            KPart(11..12, 1410, 1700)), projectionParts(word, 5..12))
+        assertEquals(emptyList<KWord>(), wordsOf(line.copy(isSynthesized = true), 500f))
+    }
+
+    @Test fun visualLetterAttacksStayInsideTheSourceWindow() {
+        assertEquals(listOf(0L, 100L, 200L, 300L), (0..3).map { letterAttackOffset(600, it, 4) })
+        assertEquals(560L, letterAttackOffset(5000, 4, 5))
+        assertEquals(0L, letterAttackOffset(600, 0, 1))
+        assertEquals(0L, letterAttackOffset(0, 2, 3))
+    }
+
     @Test fun plainTextKeepsAuthoredLines() {
         val paragraph = projectionParagraph("First\nSecond", emptyList())
         assertEquals("First\nSecond", paragraph.text)

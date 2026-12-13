@@ -81,6 +81,56 @@ internal fun projectionParagraph(raw: String, words: List<String>): ProjectionPa
     return ProjectionParagraph(joined, ranges)
 }
 
+/** Visual stagger, not transcription timing. Never crosses the provider's cue boundary. */
+internal fun letterAttackOffset(durationMs: Long, index: Int, count: Int): Long {
+    if (count <= 1 || durationMs <= 0L) return 0L
+    return (durationMs / 2).coerceAtMost(560L) * index.coerceIn(0, count - 1) / (count - 1)
+}
+
+internal fun projectionParts(word: KWord, range: IntRange): List<KPart> {
+    val parts = word.parts.ifEmpty { listOf(KPart(word.text.indices, word.startMs, word.endMs)) }
+    return parts.map { part ->
+        part.copy(offsets = (range.first + part.offsets.first)..(range.first + part.offsets.last))
+    }
+}
+
+private data class InkCue(
+    val boxes: List<Rect>, val startMs: Long, val endMs: Long, val motion: Motion,
+    val staggerMs: Long = 0L, val spreadPx: Float? = null,
+)
+
+private fun projectionCues(
+    layout: TextLayoutResult, text: String, range: IntRange, word: KWord, reducedMotion: Boolean,
+): List<InkCue> {
+    val parts = projectionParts(word, range)
+    // Keep shaped scripts and ligatures intact rather than moving partial glyphs.
+    val independent = range.count() <= 24 &&
+        range.all { text[it] in 'a'..'z' || text[it] in 'A'..'Z' } &&
+        layout.getLineForOffset(range.first) == layout.getLineForOffset(range.last)
+    val cells = if (independent) range.map { layout.getBoundingBox(it) } else emptyList()
+    if (cells.isEmpty() || cells.any { it.width <= 0f } ||
+        cells.zipWithNext().any { (a, b) -> a.right > b.left + 0.5f }) {
+        return listOf(InkCue(inkRuns(layout, text, range).map(InkRun::box), word.startMs, word.endMs, word.motion))
+    }
+    val center = (cells.first().left + cells.last().right) * 0.5f
+    return parts.flatMap { part ->
+        val boxes = part.offsets.map { cells[it - range.first] }
+        val duration = (part.endMs - part.startMs).coerceAtLeast(0L)
+        val motion = when {
+            duration >= 550L -> Motion.Held
+            word.motion == Motion.Shake -> Motion.Shake
+            else -> Motion.Normal
+        }
+        if (reducedMotion || boxes.size < 2 || duration < 150L) {
+            val ink = Rect(boxes.first().left, boxes.first().top, boxes.last().right, boxes.last().bottom)
+            listOf(InkCue(listOf(ink), part.startMs, part.endMs, motion))
+        } else boxes.mapIndexed { index, box ->
+            InkCue(listOf(box), part.startMs, part.endMs, motion,
+                letterAttackOffset(duration, index, boxes.size), box.center.x - center)
+        }
+    }
+}
+
 private data class InkRun(val box: Rect, val rtl: Boolean)
 
 private fun inkRuns(layout: TextLayoutResult, raw: String, range: IntRange): List<InkRun> {
@@ -146,26 +196,18 @@ internal fun ShowtimeParagraph(
             }
             best
         }
-        val geometry = remember(layout, paragraph) {
-            paragraph.ranges.map { inkRuns(layout, paragraph.text, it) }
-        }
-        // Long held words open outward, but do not pull complex shaping apart.
-        val heldLetters = remember(layout, paragraph, words) {
-            paragraph.ranges.mapIndexed { i, range ->
-                if (words[i].motion == Motion.Held && range.count() in 3..14 &&
-                    range.all { paragraph.text[it] in 'a'..'z' || paragraph.text[it] in 'A'..'Z' } &&
-                    layout.getLineForOffset(range.first) == layout.getLineForOffset(range.last)
-                ) range.map { layout.getBoundingBox(it) }.filter { it.width > 0f }.distinct()
-                else emptyList()
+        val cues = remember(layout, paragraph, words, reducedMotion) {
+            paragraph.ranges.flatMapIndexed { i, range ->
+                projectionCues(layout, paragraph.text, range, words[i], reducedMotion)
             }
         }
-        val lastEnd = remember(words, reducedMotion) {
-            words.maxOfOrNull { maxOf(it.startMs, it.endMs) + if (reducedMotion) 0L else SHOWTIME_SETTLE_MS }
+        val lastEnd = remember(cues, reducedMotion) {
+            cues.maxOfOrNull { maxOf(it.startMs, it.endMs) + if (reducedMotion) 0L else SHOWTIME_SETTLE_MS }
                 ?: Long.MIN_VALUE
         }
         val litColor = lerp(accent, Color.White, 0.55f)
         val height = with(density) { layout.size.height.toDp() }
-        val firstStart = remember(words) { words.minOfOrNull { it.startMs } ?: Long.MIN_VALUE }
+        val firstStart = remember(cues) { cues.minOfOrNull { it.startMs } ?: Long.MIN_VALUE }
         val paintClock = remember(clock, firstStart, lastEnd) {
             derivedStateOf {
                 val now = clock()
@@ -173,7 +215,7 @@ internal fun ShowtimeParagraph(
                     now < firstStart -> firstStart - 1L
                     now >= lastEnd -> lastEnd
                     // Cap repeated paint invalidations, never advance a timestamp.
-                    else -> now - now.mod(33L)
+                    else -> now - now.mod(24L)
                 }
             }
         }
@@ -181,7 +223,7 @@ internal fun ShowtimeParagraph(
             val finished = Path()
             val lifting = Path()
             val wordMask = Path()
-            val activeIndices = IntArray(words.size)
+            val activeIndices = IntArray(cues.size)
             val pose = WordPose()
             val emPx = with(layout.layoutInput.density) { layout.layoutInput.style.fontSize.toPx() }
             onDrawBehind {
@@ -197,17 +239,14 @@ internal fun ShowtimeParagraph(
                 finished.reset()
                 lifting.reset()
                 var activeCount = 0
-                for (i in words.indices) {
-                    val word = words[i]
-                    if (at < word.startMs) continue
-                    val runs = geometry[i]
-                    if (reducedMotion || at >= maxOf(word.startMs, word.endMs) + SHOWTIME_SETTLE_MS) {
-                        for (run in runs) finished.addRect(run.box)
-                    } else {
-                        if (runs.isNotEmpty()) {
-                            activeIndices[activeCount++] = i
-                            for (run in runs) lifting.addRect(run.box)
-                        }
+                for (i in cues.indices) {
+                    val cue = cues[i]
+                    if (at < cue.startMs + cue.staggerMs) continue
+                    if (reducedMotion || at >= maxOf(cue.startMs, cue.endMs) + SHOWTIME_SETTLE_MS) {
+                        for (box in cue.boxes) finished.addRect(box)
+                    } else if (cue.boxes.isNotEmpty()) {
+                        activeIndices[activeCount++] = i
+                        for (box in cue.boxes) lifting.addRect(box)
                     }
                 }
                 val waitingInk = Color.White.copy(alpha = 0.48f)
@@ -215,37 +254,22 @@ internal fun ShowtimeParagraph(
                 else clipPath(lifting, ClipOp.Difference) { drawText(layout, color = waitingInk) }
                 if (!finished.isEmpty) clipPath(finished) { drawText(layout, color = Color.White) }
                 for (slot in 0 until activeCount) {
-                    val i = activeIndices[slot]
-                    val word = words[i]
-                    val elapsed = at - word.startMs
-                    val duration = (word.endMs - word.startMs).coerceAtLeast(0L)
-                    showtimeWordPose(word.motion, elapsed, duration, pose)
+                    val cue = cues[activeIndices[slot]]
+                    val elapsed = at - cue.startMs - cue.staggerMs
+                    val duration = (cue.endMs - cue.startMs - cue.staggerMs).coerceAtLeast(0L)
+                    showtimeWordPose(cue.motion, elapsed, duration, pose)
                     val attack = showtimeWordFade(elapsed, duration)
-                    val color = lerp(waitingInk, lerp(Color.White, litColor, pose.glow * 0.77f), attack)
-                    val lift = (pose.dyEm - 0.035f * pose.glow) * emPx
-                    val letters = heldLetters[i]
-                    if (letters.size >= 3) {
-                        val middleX = (letters.first().left + letters.last().right) * 0.5f
-                        for ((j, b) in letters.withIndex()) {
-                            val spread = (b.center.x - middleX) * (pose.scaleX - 1f)
-                            val middle = 1f - kotlin.math.abs(2f * j / (letters.size - 1f) - 1f)
-                            wordMask.reset()
-                            wordMask.addRect(b)
-                            withTransform({
-                                translate(left = spread, top = lift - middle * pose.glow * emPx * 0.038f)
-                                scale(1f, pose.scaleY, Offset(b.center.x, b.bottom))
-                            }) { clipPath(wordMask) { drawText(layout, color = color) } }
-                        }
-                    } else {
-                        for (run in geometry[i]) {
-                            val b = run.box
-                            wordMask.reset()
-                            wordMask.addRect(b)
-                            withTransform({
-                                translate(top = lift)
-                                scale(pose.scaleX, pose.scaleY, Offset(b.center.x, b.bottom))
-                            }) { clipPath(wordMask) { drawText(layout, color = color) } }
-                        }
+                    val color = lerp(waitingInk, lerp(Color.White, litColor, pose.glow * 0.65f), attack)
+                    val lift = (pose.dyEm - 0.060f * pose.glow) * emPx
+                    val spread = (cue.spreadPx ?: 0f) * (pose.scaleX - 1f) * 0.70f
+                    for (box in cue.boxes) {
+                        wordMask.reset()
+                        wordMask.addRect(box)
+                        withTransform({
+                            translate(left = spread, top = lift)
+                            scale(if (cue.spreadPx == null) pose.scaleX else 1f, pose.scaleY,
+                                Offset(box.center.x, box.bottom))
+                        }) { clipPath(wordMask) { drawText(layout, color = color) } }
                     }
                 }
             }
