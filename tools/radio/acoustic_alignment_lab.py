@@ -69,18 +69,46 @@ def prove(first, second, separation_ms):
         return None
     return second
 
+def probe_match(stream, refs):
+    """Match two disjoint windows of one continuous fingerprint stream."""
+    span = len(stream) // 2
+    if span < MIN_FRAMES or not refs:
+        return None
+    first = identify(stream[:span], refs)
+    second = identify(stream[span:span * 2], refs)
+    return prove(first, second, round(span * HOP_MS))
+
+def load_catalog(path):
+    from acoustid_catalog import unsigned_frames
+    if path.stat().st_size > 2_000_000:
+        raise ValueError("reference catalog is too large")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if data.get("schema") != 1 or not isinstance(data.get("recordings"), list) or len(data["recordings"]) > 30:
+        raise ValueError("unsupported catalog schema")
+    result = {}
+    for row in data["recordings"]:
+        ref = row.get("recordingMbid")
+        frames = unsigned_frames(row.get("frames"))
+        if not isinstance(ref, str) or not frames or ref in result:
+            raise ValueError("invalid or duplicate catalog recording")
+        result[ref] = frames
+    return result
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reference", action="append", default=[], type=Path,
                         help="Local, authorized recording. Repeated flags form the reference catalog.")
     parser.add_argument("--query", type=Path, help="Local query audio; omit to run a Glglz capture probe.")
     parser.add_argument("--probe-glglz", action="store_true", help="Probe the original Glglz stream; do not capture other radio stations.")
+    parser.add_argument("--catalog", type=Path, help="A local AcoustID catalog for live Glglz comparison.")
     parser.add_argument("--reference-seconds", type=int, default=240)
     args = parser.parse_args()
     if (args.query is None) == (not args.probe_glglz):
         parser.error("choose --query or --probe-glglz")
     if args.probe_glglz and args.reference:
-        parser.error("--probe-glglz is capture-only")
+        parser.error("use --catalog for live Glglz matching")
+    if args.query and args.catalog:
+        parser.error("--catalog is used with --probe-glglz")
     if args.query and not args.reference:
         parser.error("--query requires at least one authorized reference")
     if len(args.reference) > 12:
@@ -91,11 +119,12 @@ def main():
     # A single download/decoder for the live probe. It emits only fingerprints to memory.
     if args.probe_glglz:
         stream = fingerprint(GLGLZ, 22)
-        # Mid-fingerprint windows do not restart Chromaprint's analysis context and therefore
-        # do not by themselves prove a TV output clock. They validate only the live capture.
+        references = load_catalog(args.catalog) if args.catalog else {}
+        match = probe_match(stream, references)
+        # A desktop-stream match is not proof of alignment to the TV audio output.
         print(json.dumps({"station":"Glglz","fingerprintFrames":len(stream),
-                          "recognitionArmed":False,"lyricsSyncArmed":False,
-                          "note":"Live capture proof only; TV presentation clock not measured."}))
+                          "references":len(references), "match":match.__dict__ if match else None,
+                          "lyricsSyncArmed":False, "note":"The live comparison does not set a TV lyrics clock."}))
         return
     a = fingerprint(args.query, 11, seek=0)
     b = fingerprint(args.query, 11, seek=11)

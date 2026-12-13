@@ -7,7 +7,7 @@ import tempfile
 import unittest
 import wave
 
-from acoustic_alignment_lab import fingerprint, identify, prove
+from acoustic_alignment_lab import fingerprint, identify, prove, probe_match
 
 def score_fixture(path, seed):
     randomizer = random.Random(seed)
@@ -36,6 +36,12 @@ class AlignmentTest(unittest.TestCase):
         self.assertIsNone(identify(clip, {"duplicate chorus": clip + other + clip}))
         self.assertIsNone(identify([0] * 72, {"silence": [0] * 100}))
         self.assertIsNone(identify(clip, {"version 1": clip, "version 2": clip}))
+
+    def test_continuous_capture_needs_both_halves_in_same_recording(self):
+        rng = random.Random(91)
+        frames = [rng.getrandbits(32) for _ in range(300)]
+        self.assertIsNotNone(probe_match(frames[51:195], {"one": frames}))
+        self.assertIsNone(probe_match(frames[51:123] + frames[160:232], {"one": frames}))
 
     def test_transcoded_nonzero_recording_offset_and_consistent_second_window(self):
         with tempfile.TemporaryDirectory() as tmp:

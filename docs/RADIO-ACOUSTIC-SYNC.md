@@ -38,3 +38,30 @@ country/catalog coverage and developer-token requirements must be resolved
 before adopting it. Do not reuse the old unofficial service, request a mic,
 or silently turn a title match into a playback clock. No test on another
 station is needed before the Glglz path is verified.
+
+## Open reference catalog
+
+The AcoustID public dataset actually includes signed subfingerprint arrays
+linked to MusicBrainz recording IDs, not just title metadata. The new
+`tools/radio/acoustid_catalog.py` imports a bounded dated subset, joins exact
+recording IDs and keeps the source and CC BY-SA 3.0 attribution in every
+export. It does not silently substitute a nearby release or download
+fingerprint shards when nothing matches the small joins.
+
+Example verified from the real December 12, 2026 archives:
+
+```text
+python acoustid_catalog.py --recording-mbid 4408f364-12d2-4c1e-904b-9b5bfd86476d --day 2026-12-12 --output reference.json
+python acoustic_alignment_lab.py --probe-glglz --catalog reference.json
+```
+
+The join imported one genuine recording and the live check correctly made no
+match against that one-item reference set. This is a data-path test, not a
+measurement of Glglz's recording coverage. The desktop probe cannot set the
+TV clock. Do not commit downloaded reference data or use a small reference
+set to imply coverage of the entire station.
+
+For finding Glglz candidates, Tuneping's no-key lookup did not have the saved
+station ID. AirplayChart lists this specific station and has a documented
+free key API, but current-play responses require authentication. Logged play
+times are only candidate hints, never an anchor for what the TV outputs.
