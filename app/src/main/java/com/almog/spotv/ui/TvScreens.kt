@@ -80,6 +80,7 @@ import com.almog.spotv.ViewingMode
 import com.almog.spotv.lyrics.kinetic.Beats
 import com.almog.spotv.lyrics.kinetic.FlatBeatClock
 import com.almog.spotv.lyrics.kinetic.KineticLyrics
+import com.almog.spotv.lyrics.kinetic.hasShowtimeTiming
 import com.almog.spotv.lyrics.kinetic.rememberLyricsClock
 import com.almog.spotv.lyrics.viewmodel.LyricsViewModel
 import com.almog.spotv.spotify.NowPlaying
@@ -371,7 +372,7 @@ private fun NowPlayingScreen(
                 val state by lyricsVm.uiState.collectAsStateWithLifecycle()
                 val stageHasLyrics = state.requestTrackId == np.trackId && !state.track?.lines.isNullOrEmpty()
                 if (stageHasLyrics) key(settingsVersion) {
-                    if (kinetic) {
+                    if (state.track?.hasShowtimeTiming() == true) {
                         val clock = rememberLyricsClock(lyricsVm)
                         val beat = remember(state.track) { state.track?.let { Beats.fromLyrics(it) } ?: FlatBeatClock() }
                         KineticLyrics(
@@ -674,7 +675,8 @@ private fun rememberStageLight(
 ): androidx.compose.runtime.State<Float> {
     val state by lyricsVm.uiState.collectAsStateWithLifecycle()
     val timeline = remember(state.track) {
-        state.track?.let { com.almog.spotv.lyrics.kinetic.KineticTimelineBuilder.build(it) }
+        state.track?.takeIf { it.hasShowtimeTiming() }
+            ?.let { com.almog.spotv.lyrics.kinetic.KineticTimelineBuilder.build(it) }
     }
     // Cue the room from actual lyric sections, not an assumed beat or microphone feed.
     val level by remember(timeline, position, reducedMotion) {

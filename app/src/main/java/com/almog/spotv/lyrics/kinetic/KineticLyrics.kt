@@ -162,6 +162,20 @@ fun KineticLyrics(
                 // Keep line changes immediate in reduced motion without changing the clock.
                 if (reducedMotion) {
                     androidx.compose.animation.EnterTransition.None togetherWith androidx.compose.animation.ExitTransition.None
+                } else if (embedded) {
+                    val incoming = timeline.entries.getOrNull(targetState)
+                    val outgoing = timeline.entries.getOrNull(initialState)
+                    if (incoming is BreakEntry || outgoing is BreakEntry) {
+                        fadeIn(tween(265, delayMillis = 35)) togetherWith fadeOut(tween(180))
+                    } else {
+                        val direction = if (targetState >= initialState) 1 else -1
+                        val ease = androidx.compose.animation.core.FastOutSlowInEasing
+                        (fadeIn(tween(220, delayMillis = 45)) +
+                            androidx.compose.animation.scaleIn(tween(330, easing = ease), initialScale = 0.97f) +
+                            slideInVertically(tween(295, easing = ease)) { direction * it / 22 }) togetherWith
+                            (fadeOut(tween(140)) +
+                                slideOutVertically(tween(170, easing = ease)) { -direction * it / 24 })
+                    }
                 } else {
                 // The old line drifts up and dissolves while the new one fades in underneath it.
                 fadeIn(tween(450, delayMillis = 180)) togetherWith
@@ -216,7 +230,8 @@ fun KineticLyrics(
                             }
                             var lo = minSp
                             var hi = maxSp
-                            repeat(9) {
+                            // Showtime swaps large lines quickly; five passes keep size within a few sp.
+                            repeat(if (embedded) 5 else 9) {
                                 val mid = (lo + hi) / 2f
                                 if (fits(mid)) lo = mid else hi = mid
                             }
@@ -264,10 +279,13 @@ fun KineticLyrics(
                                     verticalArrangement = Arrangement.spacedBy((sp * -0.04f).dp),
                                 ) {
                                     words.forEachIndexed { i, w ->
-                                        StageWord(
-                                            w, sp * sizeFactor(w, i == words.lastIndex && words.size >= 3), family, positionMs, beat, pulseOn, accent,
-                                            reducedMotion = reducedMotion, modifier = Modifier.align(Alignment.Bottom),
-                                        )
+                                        val wordSize = sp * sizeFactor(w, i == words.lastIndex && words.size >= 3)
+                                        if (embedded && !reducedMotion) {
+                                            ProjectionWord(w, wordSize, family, positionMs, accent, Modifier.align(Alignment.Bottom))
+                                        } else {
+                                            StageWord(w, wordSize, family, positionMs, beat, pulseOn, accent,
+                                                reducedMotion = reducedMotion, modifier = Modifier.align(Alignment.Bottom))
+                                        }
                                     }
                                 }
                                 entry.lead.translation?.takeIf { it.isNotBlank() }?.let {
