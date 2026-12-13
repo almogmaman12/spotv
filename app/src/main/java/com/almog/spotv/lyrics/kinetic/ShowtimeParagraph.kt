@@ -10,8 +10,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Canvas as ImageCanvas
 import androidx.compose.ui.graphics.ClipOp
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -32,10 +38,36 @@ import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.roundToInt
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 private const val SHOWTIME_SETTLE_MS = 420L
+private const val INK_PIXEL_BUDGET = 1_250_000L
+
+/** A held note blooms and lets go, instead of repeating the attack of a short word. */
+internal fun showtimeHeldBloom(elapsedMs: Long, durationMs: Long): Float {
+    if (durationMs < 330L || elapsedMs <= 0L || elapsedMs >= durationMs + SHOWTIME_SETTLE_MS) return 0f
+    val crest = (durationMs * 0.56f).coerceIn(190f, 1050f)
+    val end = durationMs.toFloat() + SHOWTIME_SETTLE_MS
+    val progress = if (elapsedMs <= crest) elapsedMs / crest else (end - elapsedMs) / (end - crest)
+    val t = progress.coerceIn(0f, 1f)
+    return t * t * (3f - 2f * t)
+}
+
+private data class InkSlice(val bounds: Rect, val offset: IntOffset, val size: IntSize)
+
+private fun Rect.inkSlice(size: IntSize): InkSlice? {
+    val x = floor(left).toInt().coerceIn(0, size.width)
+    val y = floor(top).toInt().coerceIn(0, size.height)
+    val right = ceil(right).toInt().coerceIn(x, size.width)
+    val bottom = ceil(bottom).toInt().coerceIn(y, size.height)
+    return if (right > x && bottom > y) InkSlice(this, IntOffset(x, y), IntSize(right - x, bottom - y)) else null
+}
 
 /** Use Kinetic's actual word motion and ease its end without a screen-wide effect. */
 internal fun showtimeWordPose(motion: Motion, elapsedMs: Long, durationMs: Long, pose: WordPose) {
@@ -222,7 +254,28 @@ internal fun ShowtimeParagraph(
         Canvas(Modifier.fillMaxWidth().height(height).semantics { text = annotated }.drawWithCache {
             val finished = Path()
             val lifting = Path()
+            // Rasterize the shaped paragraph once. Active cues draw just their own ink
+            // rectangle, rather than redrawing the full paragraph for every moving letter.
+            val rasterSize = layout.size
+            val ink = if (!reducedMotion && cues.isNotEmpty() &&
+                rasterSize.width > 0 && rasterSize.height > 0 &&
+                rasterSize.width.toLong() * rasterSize.height <= INK_PIXEL_BUDGET
+            ) {
+                ImageBitmap(rasterSize.width, rasterSize.height).also { target ->
+                    CanvasDrawScope().draw(density, direction, ImageCanvas(target),
+                        Size(rasterSize.width.toFloat(), rasterSize.height.toFloat())) {
+                        drawText(layout, color = Color.White)
+                    }
+                }
+            } else null
+            val slices = if (ink == null) emptyList() else cues.map { cue ->
+                cue.boxes.mapNotNull { it.inkSlice(rasterSize) }
+            }
             val wordMask = Path()
+            val waitingInk = Color.White.copy(alpha = 0.48f)
+            val attackSteps = 20
+            val glowSteps = 16
+            val tints = arrayOfNulls<ColorFilter>((attackSteps + 1) * (glowSteps + 1))
             val activeIndices = IntArray(cues.size)
             val pose = WordPose()
             val emPx = with(layout.layoutInput.density) { layout.layoutInput.style.fontSize.toPx() }
@@ -249,7 +302,6 @@ internal fun ShowtimeParagraph(
                         for (box in cue.boxes) lifting.addRect(box)
                     }
                 }
-                val waitingInk = Color.White.copy(alpha = 0.48f)
                 if (lifting.isEmpty) drawText(layout, color = waitingInk)
                 else clipPath(lifting, ClipOp.Difference) { drawText(layout, color = waitingInk) }
                 if (!finished.isEmpty) clipPath(finished) { drawText(layout, color = Color.White) }
@@ -259,17 +311,42 @@ internal fun ShowtimeParagraph(
                     val duration = (cue.endMs - cue.startMs - cue.staggerMs).coerceAtLeast(0L)
                     showtimeWordPose(cue.motion, elapsed, duration, pose)
                     val attack = showtimeWordFade(elapsed, duration)
-                    val color = lerp(waitingInk, lerp(Color.White, litColor, pose.glow * 0.65f), attack)
-                    val lift = (pose.dyEm - 0.060f * pose.glow) * emPx
-                    val spread = (cue.spreadPx ?: 0f) * (pose.scaleX - 1f) * 0.70f
-                    for (box in cue.boxes) {
-                        wordMask.reset()
-                        wordMask.addRect(box)
-                        withTransform({
-                            translate(left = spread, top = lift)
-                            scale(if (cue.spreadPx == null) pose.scaleX else 1f, pose.scaleY,
-                                Offset(box.center.x, box.bottom))
-                        }) { clipPath(wordMask) { drawText(layout, color = color) } }
+                    val bloom = if (cue.motion == Motion.Held) showtimeHeldBloom(elapsed, duration) else 0f
+                    val glow = (pose.glow * 0.60f + bloom * 0.30f).coerceIn(0f, 1f)
+                    val lift = (pose.dyEm - 0.048f * pose.glow - 0.055f * bloom) * emPx
+                    val spread = (cue.spreadPx ?: 0f) * ((pose.scaleX - 1f) * 0.58f + bloom * 0.046f)
+                    val scaleX = if (cue.spreadPx == null) pose.scaleX else 1f
+                    val scaleY = pose.scaleY + bloom * 0.042f
+                    if (ink != null && slices[activeIndices[slot]].size == cue.boxes.size) {
+                        val ai = (attack * attackSteps).roundToInt()
+                        val gi = (glow * glowSteps).roundToInt()
+                        val tintIndex = ai * (glowSteps + 1) + gi
+                        val tint = tints[tintIndex] ?: ColorFilter.tint(
+                            lerp(waitingInk, lerp(Color.White, litColor, gi.toFloat() / glowSteps),
+                                ai.toFloat() / attackSteps)
+                        ).also { tints[tintIndex] = it }
+                        for (slice in slices[activeIndices[slot]]) {
+                            val box = slice.bounds
+                            withTransform({
+                                translate(left = spread, top = lift)
+                                scale(scaleX, scaleY, Offset(box.center.x, box.bottom))
+                            }) {
+                                clipRect(box.left, box.top, box.right, box.bottom) {
+                                    drawImage(ink, srcOffset = slice.offset, srcSize = slice.size,
+                                        dstOffset = slice.offset, dstSize = slice.size, colorFilter = tint)
+                                }
+                            }
+                        }
+                    } else {
+                        val color = lerp(waitingInk, lerp(Color.White, litColor, glow), attack)
+                        for (box in cue.boxes) {
+                            wordMask.reset()
+                            wordMask.addRect(box)
+                            withTransform({
+                                translate(left = spread, top = lift)
+                                scale(scaleX, scaleY, Offset(box.center.x, box.bottom))
+                            }) { clipPath(wordMask) { drawText(layout, color = color) } }
+                        }
                     }
                 }
             }

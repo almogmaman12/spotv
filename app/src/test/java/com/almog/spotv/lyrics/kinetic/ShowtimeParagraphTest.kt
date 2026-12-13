@@ -56,6 +56,17 @@ class ShowtimeParagraphTest {
         assertEquals(0L, letterAttackOffset(0, 2, 3))
     }
 
+    @Test fun heldBloomBuildsGraduallyAndReturnsToRest() {
+        assertEquals(0f, showtimeHeldBloom(-40, 1000), 0f)
+        assertEquals(0f, showtimeHeldBloom(100, 140), 0f)
+        val start = showtimeHeldBloom(100, 1000)
+        val peak = showtimeHeldBloom(560, 1000)
+        val release = showtimeHeldBloom(1100, 1000)
+        org.junit.Assert.assertTrue(start in 0f..0.20f && peak > 0.95f)
+        org.junit.Assert.assertTrue(release in 0.01f..0.55f)
+        assertEquals(0f, showtimeHeldBloom(1420, 1000), 0f)
+    }
+
     @Test fun plainTextKeepsAuthoredLines() {
         val paragraph = projectionParagraph("First\nSecond", emptyList())
         assertEquals("First\nSecond", paragraph.text)
