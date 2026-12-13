@@ -7,6 +7,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class KineticSourceTimingTest {
+    @Test fun showtimeCountdownUsesNextRealLineAndNeverGoesNegative() {
+        assertEquals(3L, cueSecondsRemaining(5001L, 2400L))
+        assertEquals(0L, cueSecondsRemaining(5001L, 6000L))
+        assertEquals(null, cueSecondsRemaining(null, 2400L))
+    }
+
     @Test fun lineAndSynthesizedTimingsDoNotProduceKaraokeWords() {
         val plain = LyricLine(1500, 3500, emptyList(), "Two words")
         val generated = plain.copy(

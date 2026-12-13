@@ -33,6 +33,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -91,29 +93,30 @@ internal fun wordsOf(line: LyricLine, beatPeriodMs: Float): List<KWord> {
 @Composable
 fun rememberLyricsClock(vm: LyricsViewModel): () -> Long {
     val state = vm.uiState.collectAsState()
-    val pos = remember { mutableLongStateOf(0L) }
-    LaunchedEffect(Unit) {
-        // The clock runs on frame time and is only nudged toward Spotify's reported position, so a
-        // re-sync every few seconds never makes words stutter. Big differences (seeks) snap.
-        var shown = 0.0
-        var last = 0L
-        while (true) {
-            val now = withFrameNanos { it }
-            val dtMs = if (last == 0L) 16.0 else ((now - last) / 1_000_000.0).coerceIn(0.0, 100.0)
-            last = now
-            val a = state.value.anchor
-            if (a.isPlaying) {
+    val pos = remember { mutableLongStateOf(state.value.anchor.positionMs) }
+    LaunchedEffect(state) {
+        snapshotFlow { state.value.anchor.isPlaying }.collectLatest { playing ->
+            if (!playing) {
+                // A paused seek can change the lyric, but it does not need a frame loop.
+                snapshotFlow { state.value.anchor.positionMs }.collect { pos.longValue = it }
+                return@collectLatest
+            }
+            var shown = pos.longValue.toDouble()
+            var last = 0L
+            while (true) {
+                val now = withFrameNanos { it }
+                val dtMs = if (last == 0L) 16.0 else ((now - last) / 1_000_000.0).coerceIn(0.0, 100.0)
+                last = now
+                val a = state.value.anchor
                 val target = a.positionMs + (android.os.SystemClock.elapsedRealtime() - a.anchorRealtimeMs) * a.speed.toDouble()
                 shown += dtMs * a.speed
                 val err = target - shown
                 shown = if (kotlin.math.abs(err) > 600.0) target else shown + err * 0.06
-            } else {
-                shown = a.positionMs.toDouble()
+                pos.longValue = shown.toLong()
             }
-            pos.longValue = shown.toLong()
         }
     }
-    return { pos.longValue }
+    return remember(pos) { { pos.longValue } }
 }
 
 /**
@@ -170,7 +173,15 @@ fun KineticLyrics(
             modifier = Modifier.fillMaxSize(),
         ) { idx ->
             val entry = timeline.entries.getOrNull(idx)
-            val next = timeline.entries.drop(idx + 1).filterIsInstance<LyricBlock>().firstOrNull()
+            val next = remember(timeline, idx) {
+                var upcoming: LyricBlock? = null
+                for (i in (idx + 1) until timeline.entries.size) {
+                    val candidate = timeline.entries[i] as? LyricBlock ?: continue
+                    upcoming = candidate
+                    break
+                }
+                upcoming
+            }
             Box(Modifier.fillMaxSize()) {
                 // A soft shade at the bottom keeps the preview and progress line readable on bright covers.
                 if (!embedded) Box(
@@ -301,7 +312,11 @@ fun KineticLyrics(
                         }
                     }
                     is BreakEntry -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        BreakRing(entry, beat, positionMs, pulseOn, accent, size = (baseSp * 3.2f).dp)
+                        if (embedded) {
+                            ShowtimeInterlude(entry, next?.startMs, positionMs, accent, baseSp)
+                        } else {
+                            BreakRing(entry, beat, positionMs, pulseOn && !reducedMotion, accent, size = (baseSp * 3.2f).dp)
+                        }
                     }
                     null -> Unit
                 }
@@ -323,6 +338,41 @@ fun KineticLyrics(
                     )
                 }
             }
+        }
+    }
+}
+
+/** Countdown is only offered when the synchronized track has a real next lyric. */
+internal fun cueSecondsRemaining(nextStartMs: Long?, currentMs: Long): Long? =
+    nextStartMs?.let {
+        val remaining = (it - currentMs).coerceAtLeast(0L)
+        remaining / 1000L + if (remaining % 1000L > 0L) 1L else 0L
+    }
+
+@Composable
+private fun ShowtimeInterlude(
+    entry: BreakEntry, nextStartMs: Long?, positionMs: () -> Long, accent: Color, baseSp: Float,
+) {
+    val seconds by remember(nextStartMs, positionMs) {
+        derivedStateOf { cueSecondsRemaining(nextStartMs, positionMs()) }
+    }
+    Column(Modifier.fillMaxWidth(0.86f), horizontalAlignment = Alignment.Start) {
+        Text("INTERLUDE", fontWeight = FontWeight.SemiBold,
+            letterSpacing = 3.sp, fontSize = (baseSp * 0.40f).sp, color = Color.White.copy(alpha = 0.64f))
+        Text(
+            seconds?.let { if (it == 0L) "Incoming" else "Next line in ${it}s" } ?: "Between the lines",
+            fontSize = (baseSp * 1.28f).sp, color = Color.White, fontWeight = FontWeight.Light,
+            modifier = Modifier.padding(top = 10.dp, bottom = 19.dp),
+        )
+        Canvas(Modifier.fillMaxWidth(0.57f).height(3.dp)) {
+            val end = nextStartMs ?: entry.endMs
+            val span = (end - entry.startMs).coerceAtLeast(1L)
+            val fraction = ((positionMs() - entry.startMs).toFloat() / span).coerceIn(0f, 1f)
+            val mid = size.height / 2f
+            drawLine(Color.White.copy(alpha = 0.15f), Offset(0f, mid), Offset(size.width, mid),
+                strokeWidth = size.height, cap = StrokeCap.Round)
+            drawLine(accent, Offset(0f, mid), Offset(size.width * fraction, mid),
+                strokeWidth = size.height, cap = StrokeCap.Round)
         }
     }
 }

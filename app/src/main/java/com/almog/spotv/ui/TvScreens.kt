@@ -668,7 +668,7 @@ private fun StageLights(
             startY = h * 0.48f, endY = h,
         )
         val beam = Brush.linearGradient(
-            colors = listOf(Color.Transparent, accent.copy(alpha = 0.16f), Color.Transparent),
+            colors = listOf(Color.Transparent, accent.copy(alpha = 0.24f), Color.Transparent),
             start = Offset(w * 0.57f, h * 0.7f), end = Offset(w * 0.9f, h * 0.12f),
         )
         val rig = androidx.compose.ui.graphics.Path().apply {
@@ -678,10 +678,23 @@ private fun StageLights(
             lineTo(w * 0.43f, h * 0.78f)
             close()
         }
+        val fill = androidx.compose.ui.graphics.Path().apply {
+            moveTo(w * 0.45f, 0f)
+            lineTo(w * 0.53f, 0f)
+            lineTo(w * 0.93f, h * 0.72f)
+            lineTo(w * 0.65f, h * 0.81f)
+            close()
+        }
+        val ambient = Brush.linearGradient(
+            colors = listOf(Color.Transparent, accent.copy(alpha = 0.13f), Color.Transparent),
+            start = Offset(w * 0.55f, h * 0.18f), end = Offset(w * 0.90f, h * 0.68f),
+        )
         onDrawBehind {
+            val cue = light.value
             drawRect(Color(0xFF0D0B17))
-            drawRect(halo, alpha = 0.55f + light.value * 0.45f)
-            drawPath(rig, beam, alpha = light.value)
+            drawRect(halo, alpha = 0.48f + cue * 0.52f)
+            drawPath(rig, beam, alpha = cue)
+            drawPath(fill, ambient, alpha = 0.32f + cue * 0.68f)
             drawRect(floor)
             drawLine(accent.copy(alpha = 0.16f), Offset(w * 0.57f, h * 0.78f),
                 Offset(w * 0.94f, h * 0.78f), strokeWidth = 1.dp.toPx())
