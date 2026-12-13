@@ -170,10 +170,10 @@ fun KineticLyrics(
                     } else {
                         val direction = if (targetState >= initialState) 1 else -1
                         val ease = androidx.compose.animation.core.FastOutSlowInEasing
-                        (fadeIn(tween(220, delayMillis = 45)) +
+                        (fadeIn(tween(235)) +
                             androidx.compose.animation.scaleIn(tween(330, easing = ease), initialScale = 0.97f) +
                             slideInVertically(tween(295, easing = ease)) { direction * it / 22 }) togetherWith
-                            (fadeOut(tween(140)) +
+                            (fadeOut(tween(180)) +
                                 slideOutVertically(tween(170, easing = ease)) { -direction * it / 24 })
                     }
                 } else {
@@ -214,7 +214,7 @@ fun KineticLyrics(
                         val maxSp = baseSp * 3.6f
                         val minSp = baseSp * 0.9f
                         // Measure the real text, not a guess: the largest size whose wrapped height fits.
-                        val sp = remember(entry, family, screenW, screenH, baseSp) {
+                        val sp = if (embedded) baseSp * 1.25f else remember(entry, family, screenW, screenH, baseSp) {
                             val wPx = with(density) { (availW * 0.9f).dp.roundToPx() }
                             val hPx = with(density) { (availH * 0.93f).dp.roundToPx() }
                             fun fits(size: Float): Boolean {
@@ -230,8 +230,7 @@ fun KineticLyrics(
                             }
                             var lo = minSp
                             var hi = maxSp
-                            // Showtime swaps large lines quickly; five passes keep size within a few sp.
-                            repeat(if (embedded) 5 else 9) {
+                            repeat(9) {
                                 val mid = (lo + hi) / 2f
                                 if (fits(mid)) lo = mid else hi = mid
                             }
@@ -252,6 +251,7 @@ fun KineticLyrics(
                                     // Never clip: a line that needs one more row than estimated must still show every word.
                                     .wrapContentHeight(unbounded = true)
                                     .graphicsLayer {
+                                        if (embedded) return@graphicsLayer
                                         // Once a line is done it settles back a little, so the eye moves on.
                                         val isLast = idx == timeline.entries.lastIndex
                                         val d = ((positionMs() - entry.endMs - (if (isLast) 1200L else 1500L)) / (if (isLast) 3000f else 2000f)).coerceIn(0f, 1f)
@@ -269,7 +269,13 @@ fun KineticLyrics(
                                     .padding(start = screenW * 0.07f, end = screenW * 0.07f, top = screenH * (if (embedded) 0.12f else 0.22f), bottom = screenH * (if (embedded) 0.20f else 0.15f)),
                                 horizontalAlignment = Alignment.Start,
                             ) {
-                                if (words.isEmpty()) {
+                                if (embedded) {
+                                    ShowtimeParagraph(
+                                        raw = text, words = words, fontFamily = family, baseSp = baseSp,
+                                        maxHeight = screenH * 0.60f, clock = positionMs,
+                                        accent = accent, reducedMotion = reducedMotion,
+                                    )
+                                } else if (words.isEmpty()) {
                                     Text(text, fontFamily = family, color = Color.White,
                                         fontSize = sp.sp, lineHeight = (sp * 1.05f).sp,
                                         fontWeight = FontWeight.ExtraBold)
@@ -280,12 +286,8 @@ fun KineticLyrics(
                                 ) {
                                     words.forEachIndexed { i, w ->
                                         val wordSize = sp * sizeFactor(w, i == words.lastIndex && words.size >= 3)
-                                        if (embedded && !reducedMotion) {
-                                            ProjectionWord(w, wordSize, family, positionMs, accent, Modifier.align(Alignment.Bottom))
-                                        } else {
-                                            StageWord(w, wordSize, family, positionMs, beat, pulseOn, accent,
-                                                reducedMotion = reducedMotion, modifier = Modifier.align(Alignment.Bottom))
-                                        }
+                                        StageWord(w, wordSize, family, positionMs, beat, pulseOn, accent,
+                                            reducedMotion = reducedMotion, modifier = Modifier.align(Alignment.Bottom))
                                     }
                                 }
                                 entry.lead.translation?.takeIf { it.isNotBlank() }?.let {
@@ -326,6 +328,7 @@ fun KineticLyrics(
                                     .padding(start = screenW * 0.07f, bottom = screenH * (if (embedded) 0.17f else 0.1f))
                                     .fillMaxWidth(0.3f)
                                     .height(3.dp),
+                                refreshMs = if (embedded) 66L else 1L,
                             )
                         }
                     }
@@ -413,10 +416,16 @@ private fun sizeFactor(w: KWord, lastWord: Boolean): Float = when {
 
 /** A thin line under the lyric that fills as the line is sung. */
 @Composable
-private fun LineTimer(block: LyricBlock, positionMs: () -> Long, accent: Color, modifier: Modifier) {
+private fun LineTimer(block: LyricBlock, positionMs: () -> Long, accent: Color, modifier: Modifier, refreshMs: Long) {
+    val total = (block.endMs - block.startMs).coerceAtLeast(500L)
+    val progress = remember(block, positionMs, refreshMs) {
+        derivedStateOf {
+            val elapsed = (positionMs() - block.startMs).coerceAtLeast(0L)
+            ((elapsed - elapsed.mod(refreshMs)).toFloat() / total).coerceIn(0f, 1f)
+        }
+    }
     Canvas(modifier) {
-        val total = (block.endMs - block.startMs).coerceAtLeast(500L)
-        val p = ((positionMs() - block.startMs).toFloat() / total).coerceIn(0f, 1f)
+        val p = progress.value
         drawRect(Color.White.copy(alpha = 0.14f), size = Size(size.width, size.height))
         drawRect(accent, size = Size(size.width * p, size.height))
     }

@@ -23,7 +23,7 @@ calendar, Jellyfin, settings pages...) is gone.
 
 Open Settings with the remote's Menu key. Use Left and Right on **Now Playing layout**; Back returns to the current layout.
 
-- **Showtime:** synchronized lyrics take over the screen over a full-height album projection. The artwork comes forward between lines, with lighting keyed to lyric sections and a countdown near the next timed line. When words have genuine timestamps, a moving highlight follows the sung word and its direction of text. Plain lyrics remain readable without invented timing.
+- **Showtime:** synchronized lyrics take over the screen over a full-height album projection. The artwork comes forward between lines, with lighting keyed to lyric sections and a countdown near the next timed line. Timed lyrics use a balanced paragraph, and the highlight travels across the sung word in its reading direction. Actual line entrances cue a traveling light and a gentle movement of the album projection; Reduced Motion keeps the projection still. Plain lyrics remain readable without invented timing.
 - **Immersive lyrics:** the title card stays out of the way until you reveal playback controls.
 - **Classic:** the original lyrics-first layout with its corner track card.
 - **Minimal:** a quiet, artwork-free title screen.

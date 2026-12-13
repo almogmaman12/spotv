@@ -57,6 +57,8 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.translate
+import com.almog.spotv.lyrics.kinetic.showtimeSweepEnvelope
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -333,21 +335,24 @@ private fun NowPlayingScreen(
         fun d(v: Float): Dp = (v * s).dp
         fun t(v: Float): TextUnit = (v * s).sp
 
-        val stageLights = if (viewingMode == ViewingMode.CINEMATIC) {
-            rememberStageLight(lyricsVm, position, reducedMotion)
+        val stageClock = if (viewingMode == ViewingMode.CINEMATIC) rememberLyricsClock(lyricsVm) else null
+        val stageLights = if (stageClock != null) {
+            rememberStageLight(lyricsVm, stageClock, reducedMotion)
         } else null
         when (viewingMode) {
-            ViewingMode.CINEMATIC -> StageLights(accent, requireNotNull(stageLights), Modifier.fillMaxSize())
+            ViewingMode.CINEMATIC -> StageLights(accent, requireNotNull(stageLights).level, Modifier.fillMaxSize())
             ViewingMode.MINIMAL -> Box(Modifier.fillMaxSize().background(Color(0xFF101017)))
             else -> Backdrop(cover, reducedMotion)
         }
         if (viewingMode == ViewingMode.CINEMATIC) {
+            val motion = requireNotNull(stageLights)
             key(np.coverUrl) {
                 CinemaProjection(
-                    cover = exactCover, reducedMotion = reducedMotion, light = requireNotNull(stageLights),
+                    cover = exactCover, reducedMotion = reducedMotion, motion = motion,
                     modifier = Modifier.fillMaxSize(),
                 )
             }
+            if (!reducedMotion) ShowtimeLightSweep(accent, motion, Modifier.fillMaxSize())
             Box(Modifier.align(Alignment.TopCenter).fillMaxWidth(0.846f)
                 .padding(top = d(49f)).height(d(1f)).background(Color.White.copy(alpha = 0.19f)))
             Box(Modifier.align(Alignment.TopStart).padding(start = maxWidth * 0.077f, top = d(49f))
@@ -373,7 +378,7 @@ private fun NowPlayingScreen(
                 val stageHasLyrics = state.requestTrackId == np.trackId && !state.track?.lines.isNullOrEmpty()
                 if (stageHasLyrics) key(settingsVersion) {
                     if (state.track?.hasShowtimeTiming() == true) {
-                        val clock = rememberLyricsClock(lyricsVm)
+                        val clock = requireNotNull(stageClock)
                         val beat = remember(state.track) { state.track?.let { Beats.fromLyrics(it) } ?: FlatBeatClock() }
                         KineticLyrics(
                             viewModel = lyricsVm, beat = beat, positionMs = clock, accent = accent,
@@ -611,7 +616,7 @@ private fun CinemaStatus(np: NowPlaying, isLoading: Boolean, accent: Color, scal
 /** Artwork is a projection across the stage, not a separate card competing with the lyric. */
 @Composable
 private fun CinemaProjection(
-    cover: Cover?, reducedMotion: Boolean, light: androidx.compose.runtime.State<Float>, modifier: Modifier,
+    cover: Cover?, reducedMotion: Boolean, motion: StageMotion, modifier: Modifier,
 ) {
     Box(modifier) {
         Crossfade(
@@ -625,7 +630,12 @@ private fun CinemaProjection(
                 filterQuality = FilterQuality.Medium,
                 modifier = Modifier.fillMaxSize().graphicsLayer {
                     // The projection takes the spotlight during interludes; the lyric takes it back.
-                    alpha = 0.78f - 0.25f * light.value
+                    val beat = if (reducedMotion) 0f else showtimeSweepEnvelope(motion.sweep.value)
+                    alpha = (0.78f - 0.29f * motion.level.value + 0.14f * beat).coerceAtMost(0.88f)
+                    val camera = if (reducedMotion) 1f else 1.028f + 0.044f * beat
+                    scaleX = camera
+                    scaleY = camera
+                    translationX = motion.direction * 13.dp.toPx() * beat
                 },
             )
         }
@@ -669,31 +679,67 @@ private fun MinimalTitle(modifier: Modifier, np: NowPlaying, accent: Color, scal
     }
 }
 
+private class StageMotion(
+    val level: androidx.compose.runtime.State<Float>,
+    val sweep: androidx.compose.runtime.State<Float>,
+    val direction: Float,
+)
+
 @Composable
 private fun rememberStageLight(
-    lyricsVm: LyricsViewModel, position: androidx.compose.runtime.LongState, reducedMotion: Boolean,
-): androidx.compose.runtime.State<Float> {
+    lyricsVm: LyricsViewModel, clock: () -> Long, reducedMotion: Boolean,
+): StageMotion {
     val state by lyricsVm.uiState.collectAsStateWithLifecycle()
     val timeline = remember(state.track) {
         state.track?.takeIf { it.hasShowtimeTiming() }
             ?.let { com.almog.spotv.lyrics.kinetic.KineticTimelineBuilder.build(it) }
     }
-    // Cue the room from actual lyric sections, not an assumed beat or microphone feed.
-    val level by remember(timeline, position, reducedMotion) {
-        derivedStateOf {
-            if (reducedMotion) 0.48f else {
-                val cue = timeline?.let { it.entries.getOrNull(it.activeIndex(position.longValue)) }
-                when (cue) {
-                    is com.almog.spotv.lyrics.kinetic.LyricBlock ->
-                        if (cue.stanza % 2 == 0) 0.94f else 0.66f
-                    else -> 0.23f
-                }
-            }
+    // Mark each actual lyric entrance. No beat detection or guesswork is involved.
+    val index by remember(timeline, clock) {
+        derivedStateOf { timeline?.activeIndex(clock()) ?: -1 }
+    }
+    val cue = timeline?.entries?.getOrNull(index)
+    val brightness = when {
+        reducedMotion -> 0.48f
+        cue is com.almog.spotv.lyrics.kinetic.LyricBlock -> if (cue.stanza % 2 == 0) 0.95f else 0.52f
+        else -> 0.19f
+    }
+    val level = androidx.compose.animation.core.animateFloatAsState(
+        brightness, tween(if (reducedMotion) 0 else 1050), label = "stage-light-cue",
+    )
+    val sweep = remember { androidx.compose.animation.core.Animatable(1f) }
+    LaunchedEffect(timeline, index, reducedMotion) {
+        if (reducedMotion || cue == null) sweep.snapTo(1f) else {
+            sweep.snapTo(0f)
+            sweep.animateTo(1f, tween(
+                if (cue is com.almog.spotv.lyrics.kinetic.BreakEntry) 2050 else 880,
+                easing = androidx.compose.animation.core.FastOutSlowInEasing,
+            ))
         }
     }
-    return androidx.compose.animation.core.animateFloatAsState(
-        level, tween(if (reducedMotion) 0 else 1500), label = "stage-light-cue",
-    )
+    return StageMotion(level, sweep.asState(), if (index % 2 == 0) 1f else -1f)
+}
+
+@Composable
+private fun ShowtimeLightSweep(accent: Color, motion: StageMotion, modifier: Modifier) {
+    Box(modifier.drawWithCache {
+        val radius = size.height * 0.60f
+        val stageWidth = size.width
+        val stageHeight = size.height
+        val flare = Brush.radialGradient(
+            listOf(accent.copy(alpha = 0.54f), accent.copy(alpha = 0.20f), Color.Transparent),
+            center = Offset.Zero, radius = radius,
+        )
+        onDrawBehind {
+            val progress = motion.sweep.value
+            val power = showtimeSweepEnvelope(progress)
+            if (power > 0.001f) {
+                val x = stageWidth * (0.73f + 0.24f * (progress - 0.5f) * motion.direction)
+                val y = stageHeight * (0.29f + 0.27f * progress)
+                translate(x, y) { drawCircle(flare, radius, Offset.Zero, alpha = 0.75f * power) }
+            }
+        }
+    })
 }
 
 @Composable
