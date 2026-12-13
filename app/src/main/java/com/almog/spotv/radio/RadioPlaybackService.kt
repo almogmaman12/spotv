@@ -18,6 +18,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import com.almog.spotv.BuildConfig
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.extractor.metadata.icy.IcyInfo
 import androidx.media3.extractor.metadata.id3.TextInformationFrame
@@ -52,7 +53,8 @@ class RadioPlaybackService : MediaSessionService() {
         val http = DefaultHttpDataSource.Factory()
             .setUserAgent("Spotv Radio/0.1")
             .setConnectTimeoutMs(10_000).setReadTimeoutMs(15_000)
-        player = ExoPlayer.Builder(this)
+        val builder = if (BuildConfig.DEBUG) ExoPlayer.Builder(this, RadioClockProbeRenderers(this)) else ExoPlayer.Builder(this)
+        player = builder
             .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(this, http)))
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
                 .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
