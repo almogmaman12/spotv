@@ -10,6 +10,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.ClipOp
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -32,9 +35,24 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-internal fun showtimeSweepEnvelope(progress: Float): Float =
-    if (!progress.isFinite() || progress <= 0f || progress >= 1f) 0f
-    else kotlin.math.sin(Math.PI * progress).toFloat()
+private const val SHOWTIME_SETTLE_MS = 420L
+
+/** Use Kinetic's actual word motion and ease its end without a screen-wide effect. */
+internal fun showtimeWordPose(motion: Motion, elapsedMs: Long, durationMs: Long, pose: WordPose) {
+    val tail = ((elapsedMs - durationMs.coerceAtLeast(0L)).toFloat() / SHOWTIME_SETTLE_MS).coerceIn(0f, 1f)
+    val settle = 1f - tail * tail * (3f - 2f * tail)
+    WordMotion.pose(motion, elapsedMs, durationMs, pulse = 0f, pose = pose)
+    pose.scaleX = 1f + (pose.scaleX - 1f) * settle
+    pose.scaleY = 1f + (pose.scaleY - 1f) * settle
+    pose.dyEm *= settle
+    pose.glow *= settle
+}
+
+internal fun showtimeWordFade(elapsedMs: Long, durationMs: Long): Float {
+    val rampMs = (durationMs / 3L).coerceIn(1L, 125L)
+    val t = (elapsedMs.toFloat() / rampMs).coerceIn(0f, 1f)
+    return t * t * (3f - 2f * t)
+}
 
 internal data class ProjectionParagraph(val text: String, val ranges: List<IntRange>)
 
@@ -89,7 +107,7 @@ private fun inkRuns(layout: TextLayoutResult, raw: String, range: IntRange): Lis
     return runs
 }
 
-/** One balanced paragraph. Lens movement is a paint operation, never a layout operation. */
+/** One balanced paragraph. Word focus moves its existing glyphs without reflowing the line. */
 @Composable
 internal fun ShowtimeParagraph(
     raw: String, words: List<KWord>, fontFamily: FontFamily, baseSp: Float, maxHeight: Dp,
@@ -131,7 +149,20 @@ internal fun ShowtimeParagraph(
         val geometry = remember(layout, paragraph) {
             paragraph.ranges.map { inkRuns(layout, paragraph.text, it) }
         }
-        val lastEnd = remember(words) { words.maxOfOrNull { maxOf(it.startMs, it.endMs) } ?: Long.MIN_VALUE }
+        // Long held words open outward, but do not pull complex shaping apart.
+        val heldLetters = remember(layout, paragraph, words) {
+            paragraph.ranges.mapIndexed { i, range ->
+                if (words[i].motion == Motion.Held && range.count() in 3..14 &&
+                    range.all { paragraph.text[it] in 'a'..'z' || paragraph.text[it] in 'A'..'Z' } &&
+                    layout.getLineForOffset(range.first) == layout.getLineForOffset(range.last)
+                ) range.map { layout.getBoundingBox(it) }.filter { it.width > 0f }.distinct()
+                else emptyList()
+            }
+        }
+        val lastEnd = remember(words, reducedMotion) {
+            words.maxOfOrNull { maxOf(it.startMs, it.endMs) + if (reducedMotion) 0L else SHOWTIME_SETTLE_MS }
+                ?: Long.MIN_VALUE
+        }
         val litColor = lerp(accent, Color.White, 0.55f)
         val height = with(density) { layout.size.height.toDp() }
         val firstStart = remember(words) { words.minOfOrNull { it.startMs } ?: Long.MIN_VALUE }
@@ -148,8 +179,11 @@ internal fun ShowtimeParagraph(
         }
         Canvas(Modifier.fillMaxWidth().height(height).semantics { text = annotated }.drawWithCache {
             val finished = Path()
-            val active = Path()
-            val glint = Path()
+            val lifting = Path()
+            val wordMask = Path()
+            val activeIndices = IntArray(words.size)
+            val pose = WordPose()
+            val emPx = with(layout.layoutInput.density) { layout.layoutInput.style.fontSize.toPx() }
             onDrawBehind {
                 if (words.isEmpty()) {
                     drawText(layout, color = Color.White)
@@ -161,38 +195,59 @@ internal fun ShowtimeParagraph(
                     return@onDrawBehind
                 }
                 finished.reset()
-                active.reset()
-                glint.reset()
+                lifting.reset()
+                var activeCount = 0
                 for (i in words.indices) {
                     val word = words[i]
                     if (at < word.startMs) continue
                     val runs = geometry[i]
-                    if (reducedMotion || at >= maxOf(word.startMs, word.endMs)) {
+                    if (reducedMotion || at >= maxOf(word.startMs, word.endMs) + SHOWTIME_SETTLE_MS) {
                         for (run in runs) finished.addRect(run.box)
                     } else {
-                        var remaining = runs.sumOf { it.box.width.toDouble() }.toFloat() *
-                            projectionWordProgress(at, word.startMs, word.endMs)
-                        for (run in runs) {
-                            val r = run.box
-                            val amount = remaining.coerceIn(0f, r.width)
-                            if (amount > 0f) {
-                                val slice = if (run.rtl) Rect(r.right - amount, r.top, r.right, r.bottom)
-                                    else Rect(r.left, r.top, r.left + amount, r.bottom)
-                                active.addRect(slice)
-                                if (amount < r.width) {
-                                    val edge = minOf(amount, r.width * 0.28f, 42.dp.toPx())
-                                    glint.addRect(if (run.rtl) Rect(slice.left, r.top, slice.left + edge, r.bottom)
-                                        else Rect(slice.right - edge, r.top, slice.right, r.bottom))
-                                }
-                            }
-                            remaining -= amount
+                        if (runs.isNotEmpty()) {
+                            activeIndices[activeCount++] = i
+                            for (run in runs) lifting.addRect(run.box)
                         }
                     }
                 }
-                drawText(layout, color = Color.White.copy(alpha = 0.41f))
+                val waitingInk = Color.White.copy(alpha = 0.48f)
+                if (lifting.isEmpty) drawText(layout, color = waitingInk)
+                else clipPath(lifting, ClipOp.Difference) { drawText(layout, color = waitingInk) }
                 if (!finished.isEmpty) clipPath(finished) { drawText(layout, color = Color.White) }
-                if (!active.isEmpty) clipPath(active) { drawText(layout, color = litColor) }
-                if (!glint.isEmpty) clipPath(glint) { drawText(layout, color = lerp(litColor, Color.White, 0.74f)) }
+                for (slot in 0 until activeCount) {
+                    val i = activeIndices[slot]
+                    val word = words[i]
+                    val elapsed = at - word.startMs
+                    val duration = (word.endMs - word.startMs).coerceAtLeast(0L)
+                    showtimeWordPose(word.motion, elapsed, duration, pose)
+                    val attack = showtimeWordFade(elapsed, duration)
+                    val color = lerp(waitingInk, lerp(Color.White, litColor, pose.glow * 0.77f), attack)
+                    val lift = (pose.dyEm - 0.035f * pose.glow) * emPx
+                    val letters = heldLetters[i]
+                    if (letters.size >= 3) {
+                        val middleX = (letters.first().left + letters.last().right) * 0.5f
+                        for ((j, b) in letters.withIndex()) {
+                            val spread = (b.center.x - middleX) * (pose.scaleX - 1f)
+                            val middle = 1f - kotlin.math.abs(2f * j / (letters.size - 1f) - 1f)
+                            wordMask.reset()
+                            wordMask.addRect(b)
+                            withTransform({
+                                translate(left = spread, top = lift - middle * pose.glow * emPx * 0.038f)
+                                scale(1f, pose.scaleY, Offset(b.center.x, b.bottom))
+                            }) { clipPath(wordMask) { drawText(layout, color = color) } }
+                        }
+                    } else {
+                        for (run in geometry[i]) {
+                            val b = run.box
+                            wordMask.reset()
+                            wordMask.addRect(b)
+                            withTransform({
+                                translate(top = lift)
+                                scale(pose.scaleX, pose.scaleY, Offset(b.center.x, b.bottom))
+                            }) { clipPath(wordMask) { drawText(layout, color = color) } }
+                        }
+                    }
+                }
             }
         }) {}
     }

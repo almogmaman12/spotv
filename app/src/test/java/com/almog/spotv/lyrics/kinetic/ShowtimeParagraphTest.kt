@@ -4,11 +4,23 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class ShowtimeParagraphTest {
-    @Test fun sceneSweepReturnsToRestAndNeverFlashesOutOfRange() {
-        assertEquals(0f, showtimeSweepEnvelope(-1f), 0f)
-        assertEquals(1f, showtimeSweepEnvelope(0.5f), 0.001f)
-        assertEquals(0f, showtimeSweepEnvelope(1f), 0f)
-        assertEquals(0f, showtimeSweepEnvelope(Float.NaN), 0f)
+    @Test fun oldKineticAttackAndSustainKeepDistinctShapes() {
+        val normal = WordPose()
+        val held = WordPose()
+        showtimeWordPose(Motion.Normal, 240L, 300L, normal)
+        showtimeWordPose(Motion.Held, 240L, 1300L, held)
+        org.junit.Assert.assertTrue(normal.dyEm < 0f && normal.scaleY > held.scaleY)
+        showtimeWordPose(Motion.Held, 1000L, 1300L, held)
+        org.junit.Assert.assertTrue(held.glow > 0.4f)
+        showtimeWordPose(Motion.Held, 1720L, 1300L, held)
+        assertEquals(1f, held.scaleY, 0f)
+        assertEquals(0f, held.glow, 0f)
+    }
+
+    @Test fun wordFocusRampsInWithoutFlashingOrLeadingTheCue() {
+        assertEquals(0f, showtimeWordFade(-10L, 420L), 0f)
+        assertEquals(0f, showtimeWordFade(0L, 420L), 0f)
+        assertEquals(1f, showtimeWordFade(125L, 420L), 0f)
     }
 
     @Test fun preservesDisplayPunctuationWithoutInventingTimedWords() {

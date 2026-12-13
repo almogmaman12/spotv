@@ -156,36 +156,7 @@ fun KineticLyrics(
     BoxWithConstraints(modifier.fillMaxSize()) {
         val screenW = maxWidth
         val screenH = maxHeight
-        AnimatedContent(
-            targetState = active,
-            transitionSpec = {
-                // Keep line changes immediate in reduced motion without changing the clock.
-                if (reducedMotion) {
-                    androidx.compose.animation.EnterTransition.None togetherWith androidx.compose.animation.ExitTransition.None
-                } else if (embedded) {
-                    val incoming = timeline.entries.getOrNull(targetState)
-                    val outgoing = timeline.entries.getOrNull(initialState)
-                    if (incoming is BreakEntry || outgoing is BreakEntry) {
-                        fadeIn(tween(265, delayMillis = 35)) togetherWith fadeOut(tween(180))
-                    } else {
-                        val direction = if (targetState >= initialState) 1 else -1
-                        val ease = androidx.compose.animation.core.FastOutSlowInEasing
-                        (fadeIn(tween(235)) +
-                            androidx.compose.animation.scaleIn(tween(330, easing = ease), initialScale = 0.97f) +
-                            slideInVertically(tween(295, easing = ease)) { direction * it / 22 }) togetherWith
-                            (fadeOut(tween(180)) +
-                                slideOutVertically(tween(170, easing = ease)) { -direction * it / 24 })
-                    }
-                } else {
-                // The old line drifts up and dissolves while the new one fades in underneath it.
-                fadeIn(tween(450, delayMillis = 180)) togetherWith
-                    (fadeOut(tween(520, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
-                        slideOutVertically(tween(650, easing = androidx.compose.animation.core.FastOutSlowInEasing)) { -it / 10 })
-                }
-            },
-            label = "line",
-            modifier = Modifier.fillMaxSize(),
-        ) { idx ->
+        val render: @Composable (Int) -> Unit = { idx ->
             val entry = timeline.entries.getOrNull(idx)
             val next = remember(timeline, idx) {
                 var upcoming: LyricBlock? = null
@@ -360,8 +331,37 @@ fun KineticLyrics(
                 }
             }
         }
+        if (embedded) {
+            // One foreground lyric slot: no retained outgoing line or opacity change.
+            val entrance = remember(active, reducedMotion) {
+                androidx.compose.animation.core.Animatable(if (reducedMotion) 1f else 0f)
+            }
+            LaunchedEffect(entrance) {
+                if (!reducedMotion) entrance.animateTo(1f, tween(310,
+                    easing = androidx.compose.animation.core.FastOutSlowInEasing))
+            }
+            Box(Modifier.fillMaxSize().graphicsLayer { translationY = (1f - entrance.value) * 12.dp.toPx() }) {
+                androidx.compose.runtime.key(active) { render(active) }
+            }
+        } else {
+            AnimatedContent(
+                targetState = active,
+                transitionSpec = {
+                    if (reducedMotion) {
+                        androidx.compose.animation.EnterTransition.None togetherWith androidx.compose.animation.ExitTransition.None
+                    } else {
+                        fadeIn(tween(450, delayMillis = 180)) togetherWith
+                            (fadeOut(tween(520, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
+                                slideOutVertically(tween(650, easing = androidx.compose.animation.core.FastOutSlowInEasing)) { -it / 10 })
+                    }
+                },
+                label = "line",
+                modifier = Modifier.fillMaxSize(),
+            ) { index -> render(index) }
+        }
     }
 }
+
 
 /** Countdown is only offered when the synchronized track has a real next lyric. */
 internal fun cueSecondsRemaining(nextStartMs: Long?, currentMs: Long): Long? =
