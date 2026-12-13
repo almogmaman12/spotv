@@ -22,7 +22,7 @@ object TvPrefs {
 enum class ViewingMode(val id: String, val label: String, val showsLyrics: Boolean) {
     CLASSIC("classic", "Classic", true),
     IMMERSIVE("immersive", "Immersive lyrics", true),
-    CINEMATIC("cinematic", "Showtime", false),
+    CINEMATIC("cinematic", "Showtime", true),
     MINIMAL("minimal", "Minimal", false);
 
     companion object {

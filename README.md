@@ -23,7 +23,7 @@ calendar, Jellyfin, settings pages...) is gone.
 
 Open Settings with the remote's Menu key. Use Left and Right on **Now Playing layout**; Back returns to the current layout.
 
-- **Showtime:** framed album art, an artwork-tinted stage and a short title entrance.
+- **Showtime:** synchronized lyrics take the stage beside framed album art, with artwork-tinted lighting and a short title entrance.
 - **Immersive lyrics:** the title card stays out of the way until you reveal playback controls.
 - **Classic:** the original lyrics-first layout with its corner track card.
 - **Minimal:** a quiet, artwork-free title screen.

@@ -66,6 +66,7 @@ import kotlin.math.sqrt
 internal class KWord(val text: String, val startMs: Long, val endMs: Long, val motion: Motion)
 
 internal fun wordsOf(line: LyricLine, beatPeriodMs: Float): List<KWord> {
+    if (!line.isWordSynced) return emptyList()
     val out = ArrayList<KWord>()
     if (line.words.isNotEmpty()) {
         var sb = StringBuilder()
@@ -80,20 +81,6 @@ internal fun wordsOf(line: LyricLine, beatPeriodMs: Float): List<KWord> {
                 val t = sb.toString()
                 if (t.isNotBlank()) out.add(KWord(t, start, end, WordMotion.classify(t, end - start, beatPeriodMs)))
                 sb = StringBuilder()
-            }
-        }
-    } else {
-        val parts = line.rawText.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
-        if (parts.isNotEmpty()) {
-            val total = (line.endTimeMs - line.startTimeMs).coerceAtLeast(200L)
-            val weights = parts.map { it.length + 2 }
-            val sum = weights.sum().toFloat()
-            var acc = 0f
-            for ((i, p) in parts.withIndex()) {
-                val s = line.startTimeMs + (acc / sum * total).toLong()
-                acc += weights[i]
-                val e = line.startTimeMs + (acc / sum * total).toLong()
-                out.add(KWord(p, s, e, WordMotion.classify(p, e - s, beatPeriodMs)))
             }
         }
     }
@@ -142,6 +129,9 @@ fun KineticLyrics(
     accent: Color,
     baseSp: Float,
     modifier: Modifier = Modifier,
+    reducedMotion: Boolean = false,
+    embedded: Boolean = false,
+    showPreview: Boolean = true,
 ) {
     val context = LocalContext.current
     val prefs = remember { TvPrefs.prefs(context) }
@@ -166,10 +156,15 @@ fun KineticLyrics(
         AnimatedContent(
             targetState = active,
             transitionSpec = {
+                // Keep line changes immediate in reduced motion without changing the clock.
+                if (reducedMotion) {
+                    androidx.compose.animation.EnterTransition.None togetherWith androidx.compose.animation.ExitTransition.None
+                } else {
                 // The old line drifts up and dissolves while the new one fades in underneath it.
                 fadeIn(tween(450, delayMillis = 180)) togetherWith
                     (fadeOut(tween(520, easing = androidx.compose.animation.core.FastOutSlowInEasing)) +
                         slideOutVertically(tween(650, easing = androidx.compose.animation.core.FastOutSlowInEasing)) { -it / 10 })
+                }
             },
             label = "line",
             modifier = Modifier.fillMaxSize(),
@@ -178,7 +173,7 @@ fun KineticLyrics(
             val next = timeline.entries.drop(idx + 1).filterIsInstance<LyricBlock>().firstOrNull()
             Box(Modifier.fillMaxSize()) {
                 // A soft shade at the bottom keeps the preview and progress line readable on bright covers.
-                Box(
+                if (!embedded) Box(
                     Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
@@ -190,7 +185,7 @@ fun KineticLyrics(
                         val text = entry.lead.rawText.ifBlank { entry.lead.words.joinToString(" ") { it.text.trim() } }
                         // As big as possible while the whole line still fits in the space above the preview.
                         val availW = screenW.value * 0.86f
-                        val availH = screenH.value * 0.63f
+                        val availH = screenH.value * if (embedded) 0.58f else 0.63f
                         val maxSp = baseSp * 3.6f
                         val minSp = baseSp * 0.9f
                         // Measure the real text, not a guess: the largest size whose wrapped height fits.
@@ -216,7 +211,9 @@ fun KineticLyrics(
                             }
                             lo * (1f + 0.06f * entry.emphasis).coerceAtMost(1.06f) * 0.94f
                         }
-                        val words = remember(entry, beat.periodMs) { wordsOf(entry.lead, beat.periodMs) }
+                        val words = remember(entry, beat.periodMs) {
+                            wordsOf(entry.lead, beat.periodMs)
+                        }
                         val rtl = remember(entry) { RtlDetector.isRtl(text) }
                         androidx.compose.runtime.CompositionLocalProvider(
                             androidx.compose.ui.platform.LocalLayoutDirection provides
@@ -241,12 +238,16 @@ fun KineticLyrics(
                                         }
                                         // A slow drift across the length of the line keeps the screen alive.
                                         val prog = ((positionMs() - entry.startMs).toFloat() / (entry.endMs - entry.startMs).coerceAtLeast(500L)).coerceIn(0f, 1f)
-                                        translationX = (0.5f - prog) * 16.dp.toPx()
+                                        translationX = if (reducedMotion) 0f else (0.5f - prog) * 16.dp.toPx()
                                     }
-                                    .padding(start = screenW * 0.07f, end = screenW * 0.07f, top = screenH * 0.22f, bottom = screenH * 0.15f),
+                                    .padding(start = screenW * 0.07f, end = screenW * 0.07f, top = screenH * (if (embedded) 0.12f else 0.22f), bottom = screenH * (if (embedded) 0.20f else 0.15f)),
                                 horizontalAlignment = Alignment.Start,
                             ) {
-                                FlowRow(
+                                if (words.isEmpty()) {
+                                    Text(text, fontFamily = family, color = Color.White,
+                                        fontSize = sp.sp, lineHeight = (sp * 1.05f).sp,
+                                        fontWeight = FontWeight.ExtraBold)
+                                } else FlowRow(
                                     Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.Start,
                                     verticalArrangement = Arrangement.spacedBy((sp * -0.04f).dp),
@@ -254,7 +255,7 @@ fun KineticLyrics(
                                     words.forEachIndexed { i, w ->
                                         StageWord(
                                             w, sp * sizeFactor(w, i == words.lastIndex && words.size >= 3), family, positionMs, beat, pulseOn, accent,
-                                            modifier = Modifier.align(Alignment.Bottom),
+                                            reducedMotion = reducedMotion, modifier = Modifier.align(Alignment.Bottom),
                                         )
                                     }
                                 }
@@ -275,19 +276,25 @@ fun KineticLyrics(
                                     horizontalAlignment = Alignment.End,
                                 ) {
                                     for (bg in entry.backgrounds.take(2)) {
-                                        val bgWords = remember(bg) { wordsOf(bg, beat.periodMs) }
-                                        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                            for (w in bgWords) StageWord(w, baseSp * 0.7f, family, positionMs, beat, false, accent, italic = true)
+                                        if (bg.isWordSynced) {
+                                            val bgWords = remember(bg, beat.periodMs) { wordsOf(bg, beat.periodMs) }
+                                            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                                for (w in bgWords) StageWord(w, baseSp * 0.7f, family, positionMs, beat, false, accent,
+                                                    italic = true, reducedMotion = reducedMotion)
+                                            }
+                                        } else {
+                                            Text(bg.rawText, color = Color.White.copy(alpha = 0.6f),
+                                                fontSize = (baseSp * 0.7f).sp, maxLines = 1)
                                         }
                                     }
                                 }
                             }
                             // Fixed above the next-line preview, so a tall lyric can never push it out of view.
-                            LineTimer(
+                            if (showPreview) LineTimer(
                                 entry, positionMs, accent,
                                 Modifier
                                     .align(Alignment.BottomStart)
-                                    .padding(start = screenW * 0.07f, bottom = screenH * 0.1f)
+                                    .padding(start = screenW * 0.07f, bottom = screenH * (if (embedded) 0.17f else 0.1f))
                                     .fillMaxWidth(0.3f)
                                     .height(3.dp),
                             )
@@ -301,7 +308,7 @@ fun KineticLyrics(
                 val currentText = (entry as? LyricBlock)?.lead?.rawText?.trim().orEmpty()
                 val nextText = next?.lead?.rawText?.trim().orEmpty()
                 // A repeated line would just show the same words twice.
-                if (next != null && !nextText.equals(currentText, ignoreCase = true)) {
+                if (showPreview && next != null && !nextText.equals(currentText, ignoreCase = true)) {
                     Text(
                         next.lead.rawText.ifBlank { next.lead.words.joinToString(" ") { it.text.trim() } },
                         color = Color.White.copy(alpha = 0.38f),
@@ -356,6 +363,7 @@ private fun StageWord(
     pulseOn: Boolean,
     accent: Color,
     italic: Boolean = false,
+    reducedMotion: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val pose = remember { WordPose() }
@@ -363,6 +371,13 @@ private fun StageWord(
         fontSize = sp.sp, fontWeight = FontWeight.ExtraBold, fontFamily = family, lineHeight = (sp * 1.02f).sp,
         fontStyle = if (italic) androidx.compose.ui.text.font.FontStyle.Italic else androidx.compose.ui.text.font.FontStyle.Normal,
     )
+    if (reducedMotion) {
+        val sung by remember(w) { derivedStateOf { positionMs() >= w.startMs } }
+        Text(w.text, style = style, softWrap = false,
+            color = Color.White.copy(alpha = if (sung) 1f else 0.46f),
+            modifier = modifier.padding(end = (sp * 0.24f).dp))
+        return
+    }
     // 0 = not yet, 1 = animating, 2 = done. Changes only a few times per word.
     val phase by remember(w) {
         androidx.compose.runtime.derivedStateOf {
